@@ -1,0 +1,38 @@
+services:
+  publisher:
+    image: ${EMP_IMAGE:?set the verified Enterprise MCP image reference}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    stop_grace_period: 30s
+    environment:
+      EMP_PUBLIC_ORIGIN: ${EMP_PUBLIC_ORIGIN:?set the external HTTPS origin}
+      EMP_DB_URL: ${EMP_DB_URL:?set the MySQL JDBC URL with VERIFY_IDENTITY}
+      EMP_DB_USER: ${EMP_DB_USER:?set the application database user}
+      EMP_TLS_CERT_FILE: /run/emp/tls.crt
+      EMP_TLS_KEY_FILE: /run/emp/tls.key
+      EMP_BOOTSTRAP_FILE: ${EMP_BOOTSTRAP_FILE:-}
+      EMP_CONNECTORS_FILE: ${EMP_CONNECTORS_FILE:-}
+      EMP_OAUTH_CONFIG_FILE: ${EMP_OAUTH_CONFIG_FILE:-}
+      EMP_MCP_API_KEYS_ENABLED: ${EMP_MCP_API_KEYS_ENABLED:-false}
+      EMP_ADMIN_API_KEYS_ENABLED: ${EMP_ADMIN_API_KEYS_ENABLED:-false}
+      EMP_MCP_ORIGIN: ${EMP_MCP_ORIGIN:-}
+      EMP_MODERN_ENABLED: ${EMP_MODERN_ENABLED:-true}
+      EMP_ENABLE_WRITES: ${EMP_ENABLE_WRITES:-false}
+      EMP_MANAGEMENT_BIND: ${EMP_MANAGEMENT_BIND:-127.0.0.1}
+      JAVA_TOOL_OPTIONS: ${EMP_JAVA_OPTIONS:--XX:MaxRAMPercentage=70.0}
+    volumes:
+      - "${EMP_CONFIG_DIR:?set the mounted configuration directory}:/run/emp:ro"
+      - "${EMP_SECRETS_DIR:?set the mounted secret directory}:/run/secrets:ro"
+    ports:
+      - "${EMP_LISTEN_ADDRESS:-127.0.0.1}:${EMP_TLS_PORT:-8443}:8443"
+    networks:
+      - enterprise
+networks:
+  enterprise:
+    external: true
+    name: ${EMP_NETWORK:?set the private network used to reach MySQL}

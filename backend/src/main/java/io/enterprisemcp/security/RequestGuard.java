@@ -1,6 +1,8 @@
 package io.enterprisemcp.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.enterprisemcp.config.PublicEndpoints;
+import io.enterprisemcp.config.PublicEndpoints.McpRoute;
 import io.enterprisemcp.domain.Models.RequestContext;
 import io.enterprisemcp.domain.Models.Role;
 import io.enterprisemcp.domain.Problem;
@@ -29,13 +31,31 @@ public class RequestGuard extends OncePerRequestFilter {
     private final Credentials credentials;
     private final ObjectMapper mapper;
     private final String mcpOrigin;
-    private final Semaphore mcpSlots = new Semaphore(32);
+    private final Semaphore mcpSlots;
+    private final OAuthAuthentication oauth;
+    private final OAuthAuthorities authorities;
+    private final PublicEndpoints endpoints;
+    private final boolean mcpKeys;
+    private final boolean adminKeys;
 
-    public RequestGuard(Credentials credentials, ObjectMapper mapper,
-                        @Value("${EMP_MCP_ORIGIN:}") String mcpOrigin) {
+    public RequestGuard(Credentials credentials, ObjectMapper mapper, OAuthAuthentication oauth,
+                        OAuthAuthorities authorities, PublicEndpoints endpoints,
+                        @Value("${EMP_MCP_ORIGIN:}") String mcpOrigin,
+                        @Value("${EMP_MCP_API_KEYS:true}") boolean mcpKeys,
+                        @Value("${EMP_ADMIN_API_KEYS:true}") boolean adminKeys,
+                        @Value("${EMP_MCP_CONCURRENCY:32}") int concurrency) {
+        if (concurrency < 1 || concurrency > 512) {
+            throw new IllegalStateException("EMP_MCP_CONCURRENCY must be between 1 and 512");
+        }
         this.credentials = credentials;
         this.mapper = mapper;
         this.mcpOrigin = mcpOrigin;
+        this.oauth = oauth;
+        this.authorities = authorities;
+        this.endpoints = endpoints;
+        this.mcpKeys = mcpKeys;
+        this.adminKeys = adminKeys;
+        this.mcpSlots = new Semaphore(concurrency);
     }
 
     @Override
@@ -43,6 +63,10 @@ public class RequestGuard extends OncePerRequestFilter {
             throws ServletException, IOException {
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("Referrer-Policy", "no-referrer");
+        response.setHeader("X-Frame-Options", "DENY");
+        if (request.isSecure()) {
+            response.setHeader("Strict-Transport-Security", "max-age=31536000");
+        }
         response.setHeader("Content-Security-Policy", "default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'");
         String path = request.getServletPath();
         boolean mcp = path.startsWith("/mcp/");
@@ -54,10 +78,14 @@ public class RequestGuard extends OncePerRequestFilter {
         String requestId = UUID.randomUUID().toString();
         response.setHeader(REQUEST_ID, requestId);
         response.setHeader("Cache-Control", "no-store");
+        McpRoute route = mcp ? endpoints.mcp(path) : null;
         boolean acquired = false;
         try {
             if (mcp) {
-                String origin = request.getHeader("Origin");
+                if (route == null || !path.equals(request.getRequestURI())) {
+                    throw Problem.missing();
+                }
+                String origin = singleHeader(request, "Origin");
                 if (origin != null && (mcpOrigin.isEmpty() || !mcpOrigin.equals(origin))) {
                     throw new Problem(403, "ORIGIN_REJECTED", "This Origin is not allowed for MCP.");
                 }
@@ -67,7 +95,14 @@ public class RequestGuard extends OncePerRequestFilter {
                     throw new Problem(429, "BUSY", "The runtime has reached its concurrency limit.");
                 }
             }
-            var actor = credentials.authenticate(request.getHeader("Authorization"));
+            String authorization = singleHeader(request, "Authorization");
+            String proof = singleHeader(request, "DPoP");
+            boolean isKey = OAuthAuthentication.scheme(authorization, "Bearer emp_");
+            if (isKey && (!(mcp ? mcpKeys : adminKeys) || proof != null)) {
+                throw OAuthAuthentication.invalidToken();
+            }
+            var actor = isKey ? credentials.authenticate(authorization)
+                    : oauth.authenticate(authorization, proof, request.getMethod(), path, route);
             if ((mcp && actor.role() != Role.AGENT) || (admin && actor.role() == Role.AGENT)) {
                 throw Problem.forbidden();
             }
@@ -85,15 +120,46 @@ public class RequestGuard extends OncePerRequestFilter {
                 chain.doFilter(request, response);
             }
         } catch (Problem failure) {
-            if (failure.status() == 401) {
-                response.setHeader("WWW-Authenticate", "Bearer realm=\"enterprise-mcp\"");
-            }
+            challenge(request, response, route, failure);
             writeProblem(response, requestId, failure);
         } catch (DataAccessException failure) {
             writeProblem(response, requestId, new Problem(503, "STORE_UNAVAILABLE", "The runtime store is unavailable."));
         } finally {
             if (acquired) {
                 mcpSlots.release();
+            }
+        }
+    }
+
+    private static String singleHeader(HttpServletRequest request, String name) {
+        var headers = request.getHeaders(name);
+        if (!headers.hasMoreElements()) {
+            return null;
+        }
+        String value = headers.nextElement();
+        if (headers.hasMoreElements()) {
+            throw new Problem(400, "AMBIGUOUS_HEADER", "Duplicate protected request header.");
+        }
+        return value;
+    }
+
+    private void challenge(HttpServletRequest request, HttpServletResponse response, McpRoute route, Problem failure) {
+        if (failure.status() != 401 && !"INSUFFICIENT_SCOPE".equals(failure.code())) {
+            return;
+        }
+        boolean federated = route != null && !authorities.issuers(route.tenant()).isEmpty();
+        String metadata = federated ? ", resource_metadata=\"" + endpoints.url(ProtectedResourceMetadata.PREFIX + route.path()) + "\"" : "";
+        String scope = route == null ? OAuthAuthentication.MANAGEMENT_SCOPE : OAuthAuthentication.MCP_SCOPE;
+        String error = "INSUFFICIENT_SCOPE".equals(failure.code()) ? ", error=\"insufficient_scope\", scope=\"" + scope + "\"" : "";
+        if (OAuthAuthentication.scheme(request.getHeader("Authorization"), "DPoP ")) {
+            if (failure.status() == 401) {
+                error = "INVALID_DPOP_PROOF".equals(failure.code()) ? ", error=\"invalid_dpop_proof\"" : ", error=\"invalid_token\"";
+            }
+            response.addHeader("WWW-Authenticate", "DPoP algs=\"ES256\"" + metadata + error);
+        } else {
+            response.addHeader("WWW-Authenticate", "Bearer realm=\"enterprise-mcp\"" + metadata + error);
+            if (federated && failure.status() == 401) {
+                response.addHeader("WWW-Authenticate", "DPoP algs=\"ES256\"" + metadata);
             }
         }
     }

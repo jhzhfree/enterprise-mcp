@@ -100,7 +100,7 @@ public class LegacyController {
                 yield McpSchema.ListToolsResult.builder(page.items().stream().map(Tool.class::cast)
                         .map(tool -> new McpSchema.Tool(tool.key(), tool.title(), tool.description(),
                                 object(tool.inputSchema()), object(tool.outputSchema()),
-                                new McpSchema.ToolAnnotations(null, true, false, true, true, null), null, null))
+                                new McpSchema.ToolAnnotations(null, runtime.readOnly(view, tool), false, true, true, null), null, null))
                         .toList()).nextCursor(page.nextCursor()).build();
             }
             case McpSchema.METHOD_TOOLS_CALL -> call(view, params);
@@ -201,7 +201,7 @@ public class LegacyController {
         return id.isIntegralNumber() && id.canConvertToLong() ? id.longValue() : null;
     }
 
-    private static String auditAction(String method) {
+    static String auditAction(String method) {
         return switch (method) {
             case McpSchema.METHOD_TOOLS_CALL -> "MCP_CALL";
             case McpSchema.METHOD_RESOURCES_READ -> "MCP_READ";

@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
   title: Enterprise MCP Publisher 管理 API
-  version: 0.1.0
-  description: 租户由管理 API Key 确定。MCP JSON-RPC 运行端点遵循独立的 MCP 协议。
+  version: 1.0.0
+  description: 租户由经过认证的管理身份确定。认证支持配置启用的 API Key 或企业 OAuth 访问令牌。MCP 运行端点遵循独立的 MCP 线协议。
 servers:
 - url: /api/admin/v1
 security:
 - managementKey: []
+- dpopToken: []
+  dpopProof: []
 paths:
   /session:
     get:
@@ -994,12 +996,332 @@ paths:
           minimum: 1
           maximum: 100
           default: 50
+  /features:
+    get:
+      summary: 读取管理界面可使用的协议入口
+      description: 本租户管理身份。
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-Id:
+              description: 服务端生成的请求追踪标识
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Features'
+                  requestId:
+                    type: string
+                    format: uuid
+                required:
+                - data
+                - requestId
+        default:
+          $ref: '#/components/responses/Problem'
+  /oauth/issuers:
+    get:
+      summary: 列出本租户已配置的签发方
+      description: 本租户管理身份。
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-Id:
+              description: 服务端生成的请求追踪标识
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: string
+                      format: uri
+                  requestId:
+                    type: string
+                    format: uuid
+                required:
+                - data
+                - requestId
+        default:
+          $ref: '#/components/responses/Problem'
+  /subjects/{slug}/status:
+    put:
+      summary: 停用或恢复 Agent
+      description: 配置开发者。
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-Id:
+              description: 服务端生成的请求追踪标识
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Subject'
+                  requestId:
+                    type: string
+                    format: uuid
+                required:
+                - data
+                - requestId
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentStatus'
+  /subjects/{slug}/external-identity:
+    put:
+      summary: 绑定或解绑 Agent 的 OAuth 主体
+      description: 配置开发者。
+      responses:
+        '204':
+          description: 成功
+          headers:
+            X-Request-Id:
+              description: 服务端生成的请求追踪标识
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdentityChange'
+  /services/{slug}/write-requests:
+    get:
+      summary: 分页查看业务审批台账
+      description: 本租户管理身份。
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-Id:
+              description: 服务端生成的请求追踪标识
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WriteRequestPage'
+                  requestId:
+                    type: string
+                    format: uuid
+                required:
+                - data
+                - requestId
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: before
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+  /services/{slug}/write-requests/{id}:
+    get:
+      summary: 获取业务申请详情
+      description: 本租户管理身份。只有审核人且申请处于开放状态时返回执行参数。
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-Id:
+              description: 服务端生成的请求追踪标识
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WriteDetail'
+                  requestId:
+                    type: string
+                    format: uuid
+                required:
+                - data
+                - requestId
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /services/{slug}/write-requests/{id}/decision:
+    post:
+      summary: 按参数哈希审查业务申请
+      description: 发布审核人。
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-Id:
+              description: 服务端生成的请求追踪标识
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WriteRequest'
+                  requestId:
+                    type: string
+                    format: uuid
+                required:
+                - data
+                - requestId
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WriteDecision'
+  /services/{slug}/write-requests/{id}/reconciliation:
+    post:
+      summary: 为待对账申请记录外部结果
+      description: 发布审核人。
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-Id:
+              description: 服务端生成的请求追踪标识
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WriteRequest'
+                  requestId:
+                    type: string
+                    format: uuid
+                required:
+                - data
+                - requestId
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WriteReconciliation'
 components:
   securitySchemes:
     managementKey:
       type: http
       scheme: bearer
-      bearerFormat: EMP API Key
+      bearerFormat: EMP API Key or OAuth at+jwt
+    dpopToken:
+      type: http
+      scheme: DPoP
+      description: OAuth at+jwt，另需请求的 DPoP proof。
+    dpopProof:
+      type: apiKey
+      in: header
+      name: DPoP
   responses:
     Problem:
       description: 安全错误响应
@@ -1213,11 +1535,19 @@ components:
           type: array
           items:
             type: string
+        approvalRequired:
+          type: boolean
+        bodyArguments:
+          type: array
+          items:
+            type: string
       required:
       - key
       - title
       - queryArguments
       - outputFields
+      - approvalRequired
+      - bodyArguments
     TestReport:
       type: object
       properties:
@@ -1442,10 +1772,13 @@ components:
           - REVIEWER
           - AUDITOR
           - AGENT
+        enabled:
+          type: boolean
       required:
       - slug
       - name
       - role
+      - enabled
     CreateAgent:
       type: object
       properties:
@@ -1527,6 +1860,11 @@ components:
             type: string
             pattern: ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$
           maxItems: 100
+        submitWrite:
+          type:
+          - boolean
+          - 'null'
+          description: 显式允许申请本工具的业务写入。仅适用于已登记写入模式的工具，并且 use 必须为 true。
       required:
       - kind
       - key
@@ -1816,3 +2154,194 @@ components:
       required:
       - items
       - nextCursor
+    Features:
+      type: object
+      properties:
+        modern:
+          type: boolean
+        publicOrigin:
+          type: string
+      required:
+      - modern
+      - publicOrigin
+    AgentStatus:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        reason:
+          type: string
+          maxLength: 400
+      required:
+      - enabled
+      - reason
+    IdentityChange:
+      type: object
+      properties:
+        issuer:
+          type: string
+          format: uri
+          maxLength: 512
+        externalSubject:
+          type: string
+          maxLength: 255
+        bind:
+          type: boolean
+      required:
+      - issuer
+      - externalSubject
+      - bind
+    WriteRequest:
+      type: object
+      properties:
+        cursor:
+          type: string
+          pattern: ^[0-9]+$
+        id:
+          type: string
+          format: uuid
+        subject:
+          type: string
+        tool:
+          type: string
+        operation:
+          type: string
+        releaseId:
+          type: string
+          format: uuid
+        activationEpoch:
+          type: integer
+          minimum: 0
+          format: int64
+        policyEpoch:
+          type: integer
+          minimum: 0
+          format: int64
+        payloadHash:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        state:
+          type: string
+          enum:
+          - PENDING
+          - APPROVED
+          - REJECTED
+          - EXECUTING
+          - SUCCEEDED
+          - UNKNOWN
+          - RECONCILED
+          - EXPIRED
+        reviewer:
+          oneOf:
+          - type: string
+          - type: 'null'
+        reviewNote:
+          oneOf:
+          - type: string
+            maxLength: 400
+          - type: 'null'
+        reconciledBy:
+          oneOf:
+          - type: string
+          - type: 'null'
+        reconciliation:
+          oneOf:
+          - type: string
+            enum:
+            - APPLIED
+            - NOT_APPLIED
+          - type: 'null'
+        reconciliationNote:
+          oneOf:
+          - type: string
+            maxLength: 400
+          - type: 'null'
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        startedAt:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+      required:
+      - cursor
+      - id
+      - subject
+      - tool
+      - operation
+      - releaseId
+      - activationEpoch
+      - policyEpoch
+      - payloadHash
+      - state
+      - reviewer
+      - reviewNote
+      - reconciledBy
+      - reconciliation
+      - reconciliationNote
+      - createdAt
+      - expiresAt
+      - updatedAt
+      - startedAt
+    WriteRequestPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WriteRequest'
+        nextCursor:
+          oneOf:
+          - type: string
+          - type: 'null'
+      required:
+      - items
+      - nextCursor
+    WriteDetail:
+      type: object
+      properties:
+        request:
+          $ref: '#/components/schemas/WriteRequest'
+        arguments:
+          oneOf:
+          - type: object
+          - type: 'null'
+      required:
+      - request
+      - arguments
+    WriteDecision:
+      type: object
+      properties:
+        payloadHash:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        approve:
+          type: boolean
+        note:
+          type: string
+          maxLength: 400
+      required:
+      - payloadHash
+      - approve
+      - note
+    WriteReconciliation:
+      type: object
+      properties:
+        outcome:
+          type: string
+          enum:
+          - APPLIED
+          - NOT_APPLIED
+        evidence:
+          type: string
+          maxLength: 400
+      required:
+      - outcome
+      - evidence

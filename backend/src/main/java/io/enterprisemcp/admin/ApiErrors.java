@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.transaction.TransactionException;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -33,8 +34,8 @@ public class ApiErrors {
         return known(Problem.conflict("An object with this identifier already exists."), response);
     }
 
-    @ExceptionHandler
-    public ProblemDetail storage(DataAccessException failure, HttpServletResponse response) {
+    @ExceptionHandler({DataAccessException.class, TransactionException.class})
+    public ProblemDetail storage(HttpServletResponse response) {
         return known(new Problem(503, "STORE_UNAVAILABLE", "The runtime store is unavailable."), response);
     }
 }

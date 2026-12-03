@@ -2,15 +2,18 @@ name: Verify publisher
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -27,7 +30,59 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-      - name: Build and verify
+      - name: Verify application and approval flows
         env:
           EMP_UI_TEST: "1"
         run: ./scripts/verify
+      - name: Verify the dependency lock
+        working-directory: frontend
+        run: npm audit --audit-level=high
+      - name: Verify release container, upgrade and recovery
+        env:
+          EMP_UPGRADE_REF: 8ba8ab12497a036a2413f702c4285f4a274dffc1
+        run: ./scripts/verify-release
+      - name: Package release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: ./scripts/package-release "$RUNNER_TEMP/publisher-release"
+      - name: Install vulnerability scanner
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: aquasecurity/setup-trivy@v0.3.1
+        with:
+          version: v0.77.0
+      - name: Scan packaged runtime
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          trivy sbom --scanners vuln --severity HIGH,CRITICAL --exit-code 1 "$RUNNER_TEMP/publisher-release/backend.cdx.json"
+          trivy image --scanners vuln --pkg-types os --severity HIGH,CRITICAL --exit-code 1 "enterprise-mcp:${GITHUB_REF_NAME#v}"
+      - name: Upload release candidates
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: publisher-release
+          path: ${{ runner.temp }}/publisher-release
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: publisher-release
+          path: publisher-release
+      - name: Publish the verified GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd publisher-release && sha256sum --check SHA256SUMS)
+          test "v$(sed -n 's/^version=//p' publisher-release/BUILD-METADATA)" = "$GITHUB_REF_NAME"
+          test "$(sed -n 's/^revision=//p' publisher-release/BUILD-METADATA)" = "$(git rev-parse HEAD)"
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [[ -f "$notes" ]]; then
+            gh release create "$GITHUB_REF_NAME" publisher-release/* --verify-tag --title "Enterprise MCP Publisher $GITHUB_REF_NAME" --notes-file "$notes"
+          else
+            gh release create "$GITHUB_REF_NAME" publisher-release/* --verify-tag --title "Enterprise MCP Publisher $GITHUB_REF_NAME" --generate-notes
+          fi

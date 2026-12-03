@@ -15,6 +15,8 @@ const labels: Record<string, string> = {
   SERVICE_CREATE: '创建服务', DRAFT_SAVE: '保存草稿', DRAFT_TEST: '模拟测试', RELEASE_FREEZE: '冻结候选',
   RELEASE_REVIEW: '发布审核', RELEASE_ACTIVATE: '激活版本', RELEASE_ROLLBACK: '回滚版本',
   SERVICE_SUSPEND: '停用服务', SERVICE_RESUME: '恢复服务', AGENT_CREATE: '创建 Agent',
+  AGENT_ENABLE: '恢复 Agent', AGENT_SUSPEND: '停用 Agent', IDENTITY_BIND: '绑定外部身份', IDENTITY_UNBIND: '解除外部身份',
+  WRITE_REQUEST: '提交业务申请', WRITE_REVIEW: '审核业务申请', WRITE_EXECUTE: '执行写入', WRITE_RECONCILE: '结果对账',
   KEY_ISSUE: '签发凭证', KEY_REVOKE: '撤销凭证', GRANT_REPLACE: '更新授权',
   MCP_CONNECT: 'MCP 连接', MCP_LIST: 'MCP 发现', MCP_CALL: '工具调用', MCP_READ: '资源读取', MCP_PROMPT: '提示词渲染',
 }

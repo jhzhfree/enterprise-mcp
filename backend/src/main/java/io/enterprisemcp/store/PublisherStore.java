@@ -41,7 +41,7 @@ public class PublisherStore {
         return first(jdbc.query("""
                 SELECT k.tenant, k.subject, k.digest, s.name, s.role
                 FROM emp_key k JOIN emp_subject s ON (k.tenant, k.subject) = (s.tenant, s.slug)
-                WHERE k.id=? AND k.revoked_at IS NULL AND k.expires_at > UTC_TIMESTAMP(6)
+                WHERE k.id=? AND s.enabled AND k.revoked_at IS NULL AND k.expires_at > UTC_TIMESTAMP(6)
                 """, (rs, row) -> new Credential(new Actor(rs.getString("tenant"), rs.getString("subject"),
                 rs.getString("name"), Role.valueOf(rs.getString("role"))), rs.getBytes("digest")), id));
     }
@@ -73,17 +73,28 @@ public class PublisherStore {
     }
 
     public Subject subject(String tenant, String slug) {
-        return require(jdbc.query("SELECT slug,name,role FROM emp_subject WHERE tenant=? AND slug=?",
+        return require(jdbc.query("SELECT slug,name,role,enabled FROM emp_subject WHERE tenant=? AND slug=?",
                 subjectRow(), tenant, slug));
     }
 
     public List<Subject> subjects(String tenant, String after, int limit) {
-        return jdbc.query("SELECT slug,name,role FROM emp_subject WHERE tenant=? AND slug>? ORDER BY slug LIMIT ?",
+        return jdbc.query("SELECT slug,name,role,enabled FROM emp_subject WHERE tenant=? AND slug>? ORDER BY slug LIMIT ?",
                 subjectRow(), tenant, after, limit);
     }
 
     public void insertAgent(String tenant, String slug, String name) {
         jdbc.update("INSERT INTO emp_subject(tenant,slug,name,role) VALUES(?,?,?,'AGENT')", tenant, slug, name);
+    }
+
+    public boolean activeAgent(String tenant, String slug) {
+        var rows = jdbc.query("""
+                SELECT enabled FROM emp_subject WHERE tenant=? AND slug=? AND role='AGENT' FOR SHARE
+                """, (rs, row) -> rs.getBoolean(1), tenant, slug);
+        return !rows.isEmpty() && rows.getFirst();
+    }
+
+    public void setAgentEnabled(String tenant, String slug, boolean enabled) {
+        jdbc.update("UPDATE emp_subject SET enabled=? WHERE tenant=? AND slug=? AND role='AGENT'", enabled, tenant, slug);
     }
 
     public void insertKey(String id, String tenant, String subject, byte[] digest, Instant expiry) {
@@ -124,10 +135,18 @@ public class PublisherStore {
     }
 
     public ServicePointer pointer(String tenant, String slug) {
+        return pointer(tenant, slug, false);
+    }
+
+    public ServicePointer lockPointer(String tenant, String slug) {
+        return pointer(tenant, slug, true);
+    }
+
+    private ServicePointer pointer(String tenant, String slug, boolean lock) {
         return require(jdbc.query("""
                 SELECT active_release,activation_epoch,policy_epoch,suspended
                 FROM emp_service WHERE tenant=? AND slug=?
-                """, (rs, row) -> new ServicePointer(rs.getString("active_release"), rs.getLong("activation_epoch"),
+                """ + (lock ? " FOR UPDATE" : ""), (rs, row) -> new ServicePointer(rs.getString("active_release"), rs.getLong("activation_epoch"),
                 rs.getLong("policy_epoch"), rs.getBoolean("suspended")), tenant, slug));
     }
 
@@ -278,7 +297,7 @@ public class PublisherStore {
     }
 
     private RowMapper<Subject> subjectRow() {
-        return (rs, row) -> new Subject(rs.getString("slug"), rs.getString("name"), Role.valueOf(rs.getString("role")));
+        return (rs, row) -> new Subject(rs.getString("slug"), rs.getString("name"), Role.valueOf(rs.getString("role")), rs.getBoolean("enabled"));
     }
 
     private static Instant time(ResultSet rs, String column) throws SQLException {

@@ -20,13 +20,16 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="page-heading"><div><h1>后端操作</h1><p>当前租户可以绑定的预登记只读操作。</p></div></div>
+  <div class="page-heading"><div><h1>后端操作</h1><p>当前租户可以绑定的预登记业务操作。</p></div></div>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
   <div v-if="operations.length" class="operation-grid">
     <article v-for="operation in operations" :key="operation.key" class="panel operation-card">
-      <div class="operation-heading"><div class="stat-icon"><Boxes :size="22" /></div><span class="pill" data-state="ACTIVE"><LockKeyhole :size="13" /> GET · 只读</span></div>
+      <div class="operation-heading"><div class="stat-icon"><Boxes :size="22" /></div><span class="pill" :data-state="operation.approvalRequired ? 'CANDIDATE' : 'ACTIVE'">
+        <LockKeyhole :size="13" /> {{ operation.approvalRequired ? 'POST · 需审批' : 'GET · 只读' }}</span></div>
       <h2>{{ operation.title }}</h2><code>{{ operation.key }}</code>
       <dl><dt>输入字段</dt><dd class="chips"><code>asset_id</code><code v-for="arg in operation.queryArguments" :key="arg">{{ arg }}</code></dd>
+        <dt v-if="operation.approvalRequired">审批参数</dt>
+        <dd v-if="operation.approvalRequired" class="chips"><code>request_key</code><code v-for="arg in operation.bodyArguments" :key="arg">{{ arg }}</code></dd>
         <dt>结果白名单</dt><dd class="chips"><code v-for="field in operation.outputFields" :key="field">{{ field }}</code></dd></dl>
     </article>
   </div>

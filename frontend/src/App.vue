@@ -77,8 +77,8 @@ function navigate(view: typeof current.value) {
       <form class="login-form" @submit.prevent="signIn">
         <div class="login-icon"><KeyRound :size="24" /></div>
         <h2>登录控制台</h2>
-        <p class="muted">使用平台为你签发的管理 API Key 登录。</p>
-        <label>管理 API Key
+        <p class="muted">输入管理 API Key 或企业身份提供方签发的管理访问令牌。</p>
+        <label>管理 API Key 或访问令牌
           <input v-model="entry" type="password" autocomplete="off" spellcheck="false" required placeholder="emp_…" />
         </label>
         <p v-if="loginError" class="error" role="alert">{{ loginError }}</p>
@@ -108,7 +108,7 @@ function navigate(view: typeof current.value) {
         <div class="topbar-context"><span class="tenant-dot"></span><span>租户</span><strong>{{ actor.tenant }}</strong></div>
         <div class="topbar-account">
           <div class="avatar">{{ actor.displayName.slice(0, 1).toUpperCase() }}</div>
-          <div><strong>{{ actor.displayName }}</strong><small>{{ roleNames[actor.role] }}</small></div>
+          <div><strong>{{ actor.displayName }}</strong><small v-if="actor.displayName !== roleNames[actor.role]">{{ roleNames[actor.role] }}</small></div>
           <button class="icon-button" type="button" aria-label="退出登录" title="退出登录" @click="signOut"><LogOut :size="18" /></button>
         </div>
       </header>

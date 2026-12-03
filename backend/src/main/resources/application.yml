@@ -20,7 +20,10 @@ spring:
     hikari:
       maximum-pool-size: 16
       connection-timeout: 2000
-  jackson:
+  http:
+    converters:
+      preferred-json-mapper: jackson2
+  jackson2:
     deserialization:
       fail-on-unknown-properties: true
   flyway:

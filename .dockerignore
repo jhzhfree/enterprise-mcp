@@ -1,0 +1,4 @@
+**
+!backend/
+!backend/target/
+!backend/target/enterprise-mcp.jar

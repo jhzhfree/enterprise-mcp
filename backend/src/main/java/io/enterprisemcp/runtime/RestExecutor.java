@@ -22,6 +22,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
@@ -68,10 +72,38 @@ public class RestExecutor {
     }
 
     public JsonNode execute(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema) {
-        HttpGet request = new HttpGet(target(operation, arguments));
+        if (operation.definition().writes()) {
+            throw new IllegalStateException("Write operations must use the approval ledger");
+        }
+        return exchange(operation, actor, arguments, outputSchema, new HttpGet(target(operation, arguments)), null);
+    }
+
+    JsonNode executeApproved(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema, String operationId) {
+        if (!operation.definition().writes() || !Checks.uuid(operationId)) {
+            throw new IllegalStateException("A reserved write request is required");
+        }
+        HttpPost request = new HttpPost(target(operation, arguments));
+        request.setEntity(new StringEntity(json.write(requestBody(operation, arguments)), ContentType.APPLICATION_JSON));
+        request.setHeader("Idempotency-Key", operationId);
+        return exchange(operation, actor, arguments, outputSchema, request, operationId);
+    }
+
+    JsonNode requestBody(Operation operation, JsonNode arguments) {
+        var body = mapper.createObjectNode();
+        operation.definition().body().forEach((field, argument) -> {
+            JsonNode value = arguments.get(argument);
+            if (value != null) {
+                body.set(field, value);
+            }
+        });
+        return body;
+    }
+
+    private JsonNode exchange(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema,
+                              HttpUriRequestBase request, String operationId) {
         request.setHeader("Accept", "application/json");
         request.setHeader(IdentityAssertion.HEADER, IdentityAssertion.sign(json, operation.assertionKey(), actor,
-                operation.definition().key(), arguments.get("asset_id").textValue()));
+                operation.definition().key(), arguments.get("asset_id").textValue(), operationId));
         if (operation.serviceCredential() != null) {
             request.setHeader("Authorization", "Bearer " + operation.serviceCredential());
         }
@@ -81,7 +113,7 @@ public class RestExecutor {
             if (status == 403 || status == 404) {
                 throw new Problem(404, "ASSET_UNAVAILABLE", "The requested asset is unavailable.");
             }
-            if (status != 200 || response.getEntity() == null) {
+            if ((status != 200 && (operationId == null || status != 201)) || response.getEntity() == null) {
                 throw upstream("UPSTREAM_UNAVAILABLE");
             }
             try (var input = response.getEntity().getContent()) {

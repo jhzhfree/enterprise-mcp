@@ -1,0 +1,196 @@
+package io.enterprisemcp.security;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.JWK;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.KeyOperation;
+import com.nimbusds.jose.jwk.KeyUse;
+import com.nimbusds.jose.jwk.RSAKey;
+import io.enterprisemcp.config.PublicEndpoints;
+import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.Problem;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.text.ParseException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import javax.net.ssl.HttpsURLConnection;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+@Component
+public class OAuthAuthorities {
+    private static final int KEY_SET_LIMIT = 128 * 1024;
+    private final Map<String, Authority> authorities;
+    private final Clock clock;
+
+    record Definition(String tenant, String issuer, String jwksUri, String jwksFile, boolean requireDpop,
+                      Set<String> clientIds, Integer maxTokenSeconds) {}
+
+    private record CachedKeys(Map<String, RSAKey> keys, Instant validUntil) {}
+
+    public OAuthAuthorities(ObjectMapper mapper, PublicEndpoints endpoints, Clock clock,
+                            @Value("${EMP_OAUTH_CONFIG_FILE:}") String file) {
+        this.clock = clock;
+        if (file.isBlank()) {
+            authorities = Map.of();
+            return;
+        }
+        if (!endpoints.configured()) {
+            throw new IllegalStateException("OAuth requires EMP_PUBLIC_ORIGIN");
+        }
+        Definition[] definitions;
+        try (var input = Files.newInputStream(Path.of(file))) {
+            definitions = mapper.readValue(readBounded(input), Definition[].class);
+        } catch (IOException e) {
+            throw new IllegalStateException("Unable to read EMP_OAUTH_CONFIG_FILE");
+        }
+        if (definitions == null || definitions.length == 0 || definitions.length > 50) {
+            throw new IllegalStateException("Invalid OAuth authority catalog");
+        }
+        var configured = new LinkedHashMap<String, Authority>();
+        for (Definition definition : definitions) {
+            var authority = new Authority(definition);
+            if (configured.putIfAbsent(authority.issuer(), authority) != null) {
+                throw new IllegalStateException("Each OAuth issuer must map to one tenant");
+            }
+        }
+        authorities = Map.copyOf(configured);
+    }
+
+    public Authority find(String issuer) {
+        return issuer == null ? null : authorities.get(issuer);
+    }
+
+    public List<String> issuers(String tenant) {
+        return authorities.values().stream().filter(authority -> authority.tenant().equals(tenant))
+                .map(Authority::issuer).sorted().toList();
+    }
+
+    public void requireIssuer(String tenant, String issuer) {
+        Authority authority = find(issuer);
+        Checks.demand(authority != null && authority.tenant().equals(tenant), "The issuer is unavailable for this tenant.");
+    }
+
+    final class Authority {
+        private final Definition definition;
+        private final URI jwksUri;
+        private final Path jwksFile;
+        private final int maxTokenSeconds;
+        private volatile CachedKeys cached;
+
+        Authority(Definition definition) {
+            if (definition == null || !Checks.slug(definition.tenant()) || definition.issuer() == null
+                    || definition.issuer().length() > 512 || definition.clientIds() == null
+                    || definition.clientIds().isEmpty() || definition.clientIds().size() > 50
+                    || !definition.clientIds().stream().allMatch(id -> id != null && !id.isBlank() && id.length() <= 200)) {
+                throw new IllegalStateException("Invalid OAuth authority definition");
+            }
+            URI issuer = PublicEndpoints.https(definition.issuer());
+            if (issuer.getRawQuery() != null || (definition.jwksUri() == null) == (definition.jwksFile() == null)) {
+                throw new IllegalStateException("An OAuth authority requires one JWKS source");
+            }
+            this.definition = definition;
+            this.jwksUri = definition.jwksUri() == null ? null : PublicEndpoints.https(definition.jwksUri());
+            this.jwksFile = definition.jwksFile() == null ? null : Path.of(definition.jwksFile());
+            if (jwksFile != null && !jwksFile.isAbsolute()) {
+                throw new IllegalStateException("OAuth JWKS paths must be absolute");
+            }
+            this.maxTokenSeconds = definition.maxTokenSeconds() == null ? 900 : definition.maxTokenSeconds();
+            if (maxTokenSeconds < 60 || maxTokenSeconds > 3600) {
+                throw new IllegalStateException("OAuth token lifetime must be between 60 and 3600 seconds");
+            }
+        }
+
+        String tenant() { return definition.tenant(); }
+        String issuer() { return definition.issuer(); }
+        boolean requiresProof() { return definition.requireDpop(); }
+        boolean allowedClient(String client) { return client != null && definition.clientIds().contains(client); }
+        int maxTokenSeconds() { return maxTokenSeconds; }
+
+        RSAKey verificationKey(String keyId) {
+            CachedKeys snapshot = cached;
+            if (snapshot == null || !snapshot.validUntil().isAfter(clock.instant())) {
+                snapshot = refresh();
+            }
+            if (snapshot.keys().isEmpty()) {
+                throw unavailable();
+            }
+            return snapshot.keys().get(keyId);
+        }
+
+        private synchronized CachedKeys refresh() {
+            Instant now = clock.instant();
+            if (cached != null && cached.validUntil().isAfter(now)) {
+                return cached;
+            }
+            try {
+                Map<String, RSAKey> keyMap = new LinkedHashMap<>();
+                for (JWK key : JWKSet.parse(new String(loadKeySet(), StandardCharsets.UTF_8)).getKeys()) {
+                    if (key instanceof RSAKey rsa && !rsa.isPrivate() && rsa.size() >= 2048 && rsa.size() <= 4096
+                            && rsa.getKeyID() != null && !rsa.getKeyID().isBlank() && rsa.getKeyID().length() <= 128
+                            && (rsa.getAlgorithm() == null || JWSAlgorithm.RS256.equals(rsa.getAlgorithm()))
+                            && (rsa.getKeyUse() == null || KeyUse.SIGNATURE.equals(rsa.getKeyUse()))
+                            && (rsa.getKeyOperations() == null || rsa.getKeyOperations().contains(KeyOperation.VERIFY))) {
+                        if (keyMap.putIfAbsent(rsa.getKeyID(), rsa) != null) {
+                            throw new IOException("Duplicate OAuth signing key identifier");
+                        }
+                    }
+                }
+                if (keyMap.isEmpty() || keyMap.size() > 64) {
+                    throw new IOException("No usable OAuth signing key set");
+                }
+                cached = new CachedKeys(Map.copyOf(keyMap), now.plusSeconds(60));
+                return cached;
+            } catch (IOException | ParseException | RuntimeException e) {
+                // A short negative cache bounds traffic during an IdP outage.
+                cached = new CachedKeys(Map.of(), now.plusSeconds(5));
+                throw unavailable();
+            }
+        }
+
+        private byte[] loadKeySet() throws IOException {
+            if (jwksFile != null) {
+                try (var input = Files.newInputStream(jwksFile)) {
+                    return readBounded(input);
+                }
+            }
+            var connection = (HttpsURLConnection) jwksUri.toURL().openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(1500);
+            connection.setReadTimeout(1500);
+            connection.setRequestProperty("Accept", "application/jwk-set+json, application/json");
+            try {
+                if (connection.getResponseCode() != 200) {
+                    throw new IOException("OAuth key endpoint is unavailable");
+                }
+                try (var input = connection.getInputStream()) {
+                    return readBounded(input);
+                }
+            } finally {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private static byte[] readBounded(InputStream input) throws IOException {
+        byte[] bytes = input.readNBytes(KEY_SET_LIMIT + 1);
+        if (bytes.length > KEY_SET_LIMIT) {
+            throw new IOException("OAuth configuration exceeds the size limit");
+        }
+        return bytes;
+    }
+
+    static Problem unavailable() {
+        return new Problem(503, "IDENTITY_UNAVAILABLE", "The identity provider's signing keys are unavailable.");
+    }
+}

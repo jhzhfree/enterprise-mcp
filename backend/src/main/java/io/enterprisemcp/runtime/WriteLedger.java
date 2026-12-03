@@ -1,0 +1,173 @@
+package io.enterprisemcp.runtime;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import io.enterprisemcp.config.JsonSupport;
+import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.Models.*;
+import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.RuntimeSnapshot.View;
+import io.enterprisemcp.runtime.WriteRequest.Outcome;
+import io.enterprisemcp.runtime.WriteRequest.State;
+import io.enterprisemcp.store.PublisherStore;
+import io.enterprisemcp.store.PublisherStore.ServicePointer;
+import java.time.Clock;
+import java.util.List;
+import java.util.Objects;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class WriteLedger {
+    private static final String ARGUMENTS = "arguments";
+    private static final String RESULT = "result";
+
+    public record Detail(WriteRequest request, JsonNode arguments) {}
+    record Reservation(WriteRequest request, JsonNode approvedArguments, JsonNode previousResult) {}
+
+    private final WriteRequestStore requests;
+    private final PublisherStore store;
+    private final WritePayloads payloads;
+    private final JsonSupport json;
+    private final Clock clock;
+
+    WriteLedger(WriteRequestStore requests, PublisherStore store, WritePayloads payloads, JsonSupport json, Clock clock) {
+        this.requests = requests;
+        this.store = store;
+        this.payloads = payloads;
+        this.json = json;
+        this.clock = clock;
+    }
+
+    @Transactional
+    public Reservation reserve(View view, Tool tool, JsonNode arguments) {
+        payloads.requireEnabled();
+        String key = arguments.path("request_key").textValue();
+        if (!Checks.uuid(key)) {
+            throw Problem.input();
+        }
+        requireCurrent(view.pointer(), store.lockPointer(view.tenant(), view.slug()));
+        if (!store.activeAgent(view.tenant(), view.actor().subject())) {
+            throw Problem.unavailable();
+        }
+        String hash = json.hash(arguments);
+        var stored = requests.byKey(view.tenant(), view.slug(), view.actor().subject(), key);
+        if (stored == null) {
+            if (requests.pendingCount(view.tenant(), view.slug(), view.actor().subject()) >= 100) {
+                throw new Problem(429, "WRITE_QUEUE_LIMIT", "This Agent has too many pending write requests.");
+            }
+            String id = payloads.operationId(view.tenant(), view.slug(), view.actor().subject(), key);
+            requests.insert(view.tenant(), view.slug(), view.actor().subject(), id, tool.key(), tool.operation(), key,
+                    view.releaseId(), view.pointer().activationEpoch(), view.pointer().policyEpoch(), hash,
+                    payloads.seal(view.tenant(), view.slug(), id, ARGUMENTS, arguments), clock.instant().plusSeconds(900));
+            WriteRequest created = requests.get(view.tenant(), view.slug(), id, false).request();
+            audit(view.request(), view.slug(), created, "WRITE_REQUEST", "PENDING");
+            return new Reservation(created, null, null);
+        }
+        WriteRequest request = stored.request().at(clock.instant());
+        if (!request.payloadHash().equals(hash) || !request.tool().equals(tool.key()) || !request.operation().equals(tool.operation())) {
+            throw new Problem(409, "WRITE_KEY_CONFLICT", "The request key belongs to a different write request.");
+        }
+        requireCurrent(request, view.pointer());
+        if (request.state() == State.APPROVED) {
+            JsonNode approved = payloads.open(view.tenant(), view.slug(), request.id(), ARGUMENTS, stored.arguments());
+            if (!hash.equals(json.hash(approved))) {
+                throw new Problem(503, "WRITE_DATA_UNAVAILABLE", "The approved parameters did not match the request.");
+            }
+            requests.begin(view.tenant(), view.slug(), request.id());
+            audit(view.request(), view.slug(), request, "WRITE_EXECUTE", "STARTED");
+            return new Reservation(request, approved, null);
+        }
+        JsonNode previous = request.state() == State.SUCCEEDED
+                ? payloads.open(view.tenant(), view.slug(), request.id(), RESULT, stored.result()) : null;
+        return new Reservation(request, null, previous);
+    }
+
+    @Transactional
+    public void complete(View view, WriteRequest request, JsonNode result) {
+        byte[] encrypted = result == null ? null : payloads.seal(view.tenant(), view.slug(), request.id(), RESULT, result);
+        State state = result == null ? State.UNKNOWN : State.SUCCEEDED;
+        requests.complete(view.tenant(), view.slug(), request.id(), state, encrypted);
+        audit(view.request(), view.slug(), request, "WRITE_EXECUTE", state.name());
+    }
+
+    public Page<WriteRequest> list(RequestContext actor, String service, long before, int limit) {
+        Checks.demand(limit > 0 && limit <= 100 && before > 0, "Invalid write request page.");
+        store.pointer(actor.actor().tenant(), service);
+        List<WriteRequest> rows = requests.list(actor.actor().tenant(), service, before, limit + 1);
+        List<WriteRequest> items = rows.subList(0, Math.min(limit, rows.size())).stream().map(row -> row.at(clock.instant())).toList();
+        return new Page<>(items, rows.size() > limit ? items.getLast().cursor() : null);
+    }
+
+    public Detail detail(RequestContext actor, String service, String id) {
+        String tenant = actor.actor().tenant();
+        var row = requests.get(tenant, service, id, false);
+        // Only the business reviewer sees the proposed request data.
+        JsonNode arguments = actor.actor().role() == Role.REVIEWER && payloadsAvailable(row.request())
+                ? payloads.open(tenant, service, id, ARGUMENTS, row.arguments()) : null;
+        return new Detail(row.request().at(clock.instant()), arguments);
+    }
+
+    @Transactional
+    public WriteRequest decide(RequestContext actor, String service, String id, String hash, boolean approve, String note) {
+        payloads.requireEnabled();
+        actor.actor().require(Role.REVIEWER);
+        Checks.text(note, 400, "Review note");
+        String tenant = actor.actor().tenant();
+        ServicePointer pointer = store.lockPointer(tenant, service);
+        WriteRequest request = requests.get(tenant, service, id, true).request().at(clock.instant());
+        if (request.state() != State.PENDING || !request.payloadHash().equals(hash)) {
+            throw Problem.conflict("Only a matching pending write request can be reviewed.");
+        }
+        if (approve) {
+            requireCurrent(request, pointer);
+            if (!store.activeAgent(tenant, request.subject())) {
+                throw Problem.conflict("The submitting Agent is disabled.");
+            }
+        }
+        State state = approve ? State.APPROVED : State.REJECTED;
+        requests.decide(tenant, service, id, actor.actor().subject(), state, note);
+        audit(actor, service, request, "WRITE_REVIEW", state.name());
+        return requests.get(tenant, service, id, false).request().at(clock.instant());
+    }
+
+    @Transactional
+    public WriteRequest reconcile(RequestContext actor, String service, String id, Outcome outcome, String note) {
+        actor.actor().require(Role.REVIEWER);
+        Checks.text(note, 400, "Reconciliation evidence");
+        Checks.demand(outcome != null, "A reconciliation outcome is required.");
+        String tenant = actor.actor().tenant();
+        WriteRequest request = requests.get(tenant, service, id, true).request().at(clock.instant());
+        if (request.state() != State.UNKNOWN) {
+            throw Problem.conflict("Only an uncertain write request can be reconciled.");
+        }
+        requests.reconcile(tenant, service, id, actor.actor().subject(), outcome, note);
+        audit(actor, service, request, "WRITE_RECONCILE", outcome.name());
+        return requests.get(tenant, service, id, false).request();
+    }
+
+    private static boolean payloadsAvailable(WriteRequest request) {
+        return request.state() == State.PENDING || request.state() == State.APPROVED
+                || request.state() == State.EXECUTING || request.state() == State.UNKNOWN;
+    }
+
+    private void audit(RequestContext actor, String service, WriteRequest request, String action, String result) {
+        store.audit(actor, service, request.releaseId(), action, request.id(), result, 0);
+    }
+
+    private static void requireCurrent(ServicePointer requested, ServicePointer current) {
+        if (current.suspended() || !requested.equals(current)) {
+            throw stale();
+        }
+    }
+
+    private static void requireCurrent(WriteRequest request, ServicePointer pointer) {
+        if (pointer.suspended() || !Objects.equals(pointer.releaseId(), request.releaseId())
+                || pointer.activationEpoch() != request.activationEpoch() || pointer.policyEpoch() != request.policyEpoch()) {
+            throw stale();
+        }
+    }
+
+    private static Problem stale() {
+        return new Problem(409, "WRITE_REQUEST_STALE", "The service release or its authorization changed.");
+    }
+}

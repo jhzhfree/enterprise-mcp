@@ -1,0 +1,88 @@
+package io.enterprisemcp.security;
+
+import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.Models.Actor;
+import io.enterprisemcp.domain.Models.Role;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class ExternalIdentities {
+    private final JdbcTemplate jdbc;
+
+    public ExternalIdentities(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public Actor actor(String tenant, String issuer, String externalSubject) {
+        var rows = jdbc.query("""
+                SELECT s.slug,s.name,s.role FROM emp_external_identity i
+                JOIN emp_subject s ON (i.tenant,i.subject) = (s.tenant,s.slug)
+                WHERE i.tenant=? AND i.identity_hash=? AND s.enabled
+                """, (rs, row) -> new Actor(tenant, rs.getString("slug"), rs.getString("name"),
+                Role.valueOf(rs.getString("role"))), tenant, identity(issuer, externalSubject));
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    public void bind(String tenant, String slug, String issuer, String externalSubject) {
+        Checks.demand(validSubject(externalSubject), "The external subject is invalid.");
+        jdbc.update("INSERT INTO emp_external_identity(tenant,identity_hash,subject) VALUES(?,?,?)",
+                tenant, identity(issuer, externalSubject), slug);
+    }
+
+    public void bootstrap(String tenant, String slug, String issuer, String externalSubject) {
+        Checks.demand(validSubject(externalSubject), "The external subject is invalid.");
+        var identity = identity(issuer, externalSubject);
+        jdbc.update("""
+                INSERT INTO emp_external_identity(tenant,identity_hash,subject) VALUES(?,?,?)
+                ON DUPLICATE KEY UPDATE identity_hash=identity_hash
+                """, tenant, identity, slug);
+        String bound = jdbc.queryForObject("""
+                SELECT subject FROM emp_external_identity WHERE tenant=? AND identity_hash=?
+                """, String.class, tenant, identity);
+        if (!slug.equals(bound)) {
+            throw new IllegalStateException("External identity is already bound to a different operator");
+        }
+    }
+
+    public boolean unbind(String tenant, String slug, String issuer, String externalSubject) {
+        Checks.demand(validSubject(externalSubject), "The external subject is invalid.");
+        return jdbc.update("DELETE FROM emp_external_identity WHERE tenant=? AND subject=? AND identity_hash=?",
+                tenant, slug, identity(issuer, externalSubject)) == 1;
+    }
+
+    boolean reserveProof(String thumbprint, String jti, Instant expiration) {
+        try {
+            jdbc.update("INSERT INTO emp_dpop_replay(proof_hash,expires_at) VALUES(?,?)", identity(thumbprint, jti),
+                    LocalDateTime.ofInstant(expiration, ZoneOffset.UTC));
+            return true;
+        } catch (DuplicateKeyException ignored) {
+            return false;
+        }
+    }
+
+    @Scheduled(fixedDelay = 60_000)
+    void purgeProofs() {
+        jdbc.update("DELETE FROM emp_dpop_replay WHERE expires_at < UTC_TIMESTAMP(6) LIMIT 20000");
+    }
+
+    static boolean validSubject(String value) {
+        return value != null && !value.isBlank() && value.length() <= 255 && value.chars().noneMatch(Character::isISOControl);
+    }
+
+    private static byte[] identity(String issuer, String subject) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest((issuer + "\n" + subject).getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

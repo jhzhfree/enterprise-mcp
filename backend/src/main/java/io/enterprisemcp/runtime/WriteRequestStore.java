@@ -1,0 +1,124 @@
+package io.enterprisemcp.runtime;
+
+import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.WriteRequest.Outcome;
+import io.enterprisemcp.runtime.WriteRequest.State;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+@Repository
+class WriteRequestStore {
+    private static final String SUMMARY = """
+            seq,id,subject,tool,operation,release_id,activation_epoch,policy_epoch,payload_hash,state,reviewer,
+            review_note,reconciled_by,reconciliation,reconciliation_note,created_at,expires_at,updated_at,started_at
+            """;
+    private final JdbcTemplate jdbc;
+
+    record Stored(WriteRequest request, byte[] arguments, byte[] result) {}
+
+    WriteRequestStore(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    List<WriteRequest> list(String tenant, String service, long before, int limit) {
+        return jdbc.query("SELECT " + SUMMARY + """
+                FROM emp_write_request WHERE tenant=? AND service=? AND seq<? ORDER BY seq DESC LIMIT ?
+                """, this::summary, tenant, service, before, limit);
+    }
+
+    Stored get(String tenant, String service, String id, boolean lock) {
+        Stored stored = first(jdbc.query("""
+                SELECT * FROM emp_write_request WHERE tenant=? AND service=? AND id=?
+                """ + (lock ? " FOR UPDATE" : ""), this::stored, tenant, service, id));
+        if (stored == null) {
+            throw Problem.missing();
+        }
+        return stored;
+    }
+
+    Stored byKey(String tenant, String service, String subject, String key) {
+        return first(jdbc.query("""
+                SELECT * FROM emp_write_request WHERE tenant=? AND service=? AND subject=? AND idempotency_key=? FOR UPDATE
+                """, this::stored, tenant, service, subject, key));
+    }
+
+    int pendingCount(String tenant, String service, String subject) {
+        Integer result = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM emp_write_request WHERE tenant=? AND service=? AND subject=?
+                AND state IN ('PENDING','APPROVED') AND expires_at > UTC_TIMESTAMP(6)
+                """, Integer.class, tenant, service, subject);
+        return result == null ? 0 : result;
+    }
+
+    void insert(String tenant, String service, String subject, String id, String tool, String operation, String key,
+                String release, long activationEpoch, long policyEpoch, String hash, byte[] arguments, Instant expires) {
+        jdbc.update("""
+                INSERT INTO emp_write_request(tenant,service,subject,id,tool,operation,idempotency_key,release_id,
+                activation_epoch,policy_epoch,payload_hash,arguments_encrypted,expires_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, tenant, service, subject, id, tool, operation, key, release, activationEpoch, policyEpoch, hash,
+                arguments, LocalDateTime.ofInstant(expires, ZoneOffset.UTC));
+    }
+
+    void begin(String tenant, String service, String id) {
+        changed(jdbc.update("""
+                UPDATE emp_write_request SET state='EXECUTING',started_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6)
+                WHERE tenant=? AND service=? AND id=? AND state='APPROVED' AND expires_at > UTC_TIMESTAMP(6)
+                """, tenant, service, id));
+    }
+
+    void decide(String tenant, String service, String id, String reviewer, State state, String note) {
+        changed(jdbc.update("""
+                UPDATE emp_write_request SET state=?,reviewer=?,review_note=?,updated_at=UTC_TIMESTAMP(6)
+                WHERE tenant=? AND service=? AND id=? AND state='PENDING' AND expires_at > UTC_TIMESTAMP(6)
+                """, state.name(), reviewer, note, tenant, service, id));
+    }
+
+    void complete(String tenant, String service, String id, State state, byte[] result) {
+        changed(jdbc.update("""
+                UPDATE emp_write_request SET state=?,result_encrypted=?,updated_at=UTC_TIMESTAMP(6)
+                WHERE tenant=? AND service=? AND id=? AND state='EXECUTING'
+                """, state.name(), result, tenant, service, id));
+    }
+
+    void reconcile(String tenant, String service, String id, String reviewer, Outcome disposition, String note) {
+        changed(jdbc.update("""
+                UPDATE emp_write_request SET state='RECONCILED',reconciled_by=?,reconciliation=?,reconciliation_note=?,
+                    updated_at=UTC_TIMESTAMP(6)
+                WHERE tenant=? AND service=? AND id=? AND state IN ('UNKNOWN','EXECUTING')
+                """, reviewer, disposition.name(), note, tenant, service, id));
+    }
+
+    private Stored stored(ResultSet rs, int row) throws SQLException {
+        return new Stored(summary(rs, row), rs.getBytes("arguments_encrypted"), rs.getBytes("result_encrypted"));
+    }
+
+    private WriteRequest summary(ResultSet rs, int row) throws SQLException {
+        String outcome = rs.getString("reconciliation");
+        return new WriteRequest(rs.getString("seq"), rs.getString("id"), rs.getString("subject"), rs.getString("tool"),
+                rs.getString("operation"), rs.getString("release_id"), rs.getLong("activation_epoch"),
+                rs.getLong("policy_epoch"), rs.getString("payload_hash"), State.valueOf(rs.getString("state")),
+                rs.getString("reviewer"), rs.getString("review_note"), rs.getString("reconciled_by"),
+                outcome == null ? null : Outcome.valueOf(outcome), rs.getString("reconciliation_note"), time(rs, "created_at"),
+                time(rs, "expires_at"), time(rs, "updated_at"), time(rs, "started_at"));
+    }
+
+    private static Instant time(ResultSet rs, String column) throws SQLException {
+        LocalDateTime value = rs.getObject(column, LocalDateTime.class);
+        return value == null ? null : value.toInstant(ZoneOffset.UTC);
+    }
+
+    private static <T> T first(List<T> rows) { return rows.isEmpty() ? null : rows.getFirst(); }
+
+    private static void changed(int rows) {
+        if (rows != 1) {
+            throw Problem.conflict("The write request changed. Reload before retrying.");
+        }
+    }
+}

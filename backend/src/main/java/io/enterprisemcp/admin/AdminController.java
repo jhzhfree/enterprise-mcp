@@ -1,10 +1,12 @@
 package io.enterprisemcp.admin;
 
+import io.enterprisemcp.config.PublicEndpoints;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.runtime.OperationCatalog;
 import io.enterprisemcp.security.RequestGuard;
+import io.enterprisemcp.security.OAuthAuthorities;
 import io.enterprisemcp.store.PublisherStore;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
@@ -18,11 +20,16 @@ public class AdminController {
     private final PublisherAdmin admin;
     private final PublisherStore store;
     private final OperationCatalog catalog;
+    private final OAuthAuthorities authorities;
+    private final PublicEndpoints endpoints;
 
-    public AdminController(PublisherAdmin admin, PublisherStore store, OperationCatalog catalog) {
+    public AdminController(PublisherAdmin admin, PublisherStore store, OperationCatalog catalog, OAuthAuthorities authorities,
+                           PublicEndpoints endpoints) {
         this.admin = admin;
         this.store = store;
         this.catalog = catalog;
+        this.authorities = authorities;
+        this.endpoints = endpoints;
     }
 
     record Envelope(Object data, String requestId) {}
@@ -36,11 +43,19 @@ public class AdminController {
     record Suspend(Boolean suspended, String reason) {}
     record CreateAgent(String slug, String name) {}
     record IssueKey(int days) {}
+    record AgentStatus(Boolean enabled, String reason) {}
+    record IdentityChange(String issuer, String externalSubject, Boolean bind) {}
     record SetAccess(Long expectedPolicyEpoch, boolean connect, List<Scope> capabilities) {}
 
     @GetMapping("/session")
     Envelope session(HttpServletRequest request) {
         return answer(request, actor(request));
+    }
+
+    @GetMapping("/features")
+    Envelope features(HttpServletRequest request) {
+        return answer(request, java.util.Map.of("modern", endpoints.modernEnabled(),
+                "publicOrigin", endpoints.configured() ? endpoints.url("") : ""));
     }
 
     @GetMapping("/services")
@@ -142,6 +157,24 @@ public class AdminController {
         return answer(request, admin.createAgent(context(request), form.slug(), form.name()));
     }
 
+    @GetMapping("/oauth/issuers")
+    Envelope issuers(HttpServletRequest request) {
+        return answer(request, authorities.issuers(tenant(request)));
+    }
+
+    @PutMapping("/subjects/{slug}/status")
+    Envelope agentStatus(HttpServletRequest request, @PathVariable String slug, @RequestBody AgentStatus form) {
+        Checks.demand(form.enabled() != null, "The Agent's enabled state is required.");
+        return answer(request, admin.setAgentEnabled(context(request), slug, form.enabled(), form.reason()));
+    }
+
+    @PutMapping("/subjects/{slug}/external-identity")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void changeIdentity(HttpServletRequest request, @PathVariable String slug, @RequestBody IdentityChange form) {
+        Checks.demand(form.bind() != null, "The identity binding decision is required.");
+        admin.changeIdentity(context(request), slug, form.issuer(), form.externalSubject(), form.bind());
+    }
+
     @GetMapping("/subjects/{slug}/api-keys")
     Envelope keys(HttpServletRequest request, @PathVariable String slug, @RequestParam(defaultValue = "") String after,
                   @RequestParam(defaultValue = "50") int limit) {
@@ -201,7 +234,7 @@ public class AdminController {
         Checks.demand(value.isEmpty() || valid.test(value), "Invalid management cursor.");
     }
 
-    private static Envelope answer(HttpServletRequest request, Object data) {
+    static Envelope answer(HttpServletRequest request, Object data) {
         return new Envelope(data, context(request).requestId());
     }
 
@@ -213,7 +246,7 @@ public class AdminController {
         return actor(request).tenant();
     }
 
-    private static RequestContext context(HttpServletRequest request) {
+    static RequestContext context(HttpServletRequest request) {
         RequestContext context = (RequestContext) request.getAttribute(RequestGuard.CONTEXT);
         if (context == null) {
             throw new Problem(401, "UNAUTHORIZED", "A valid API key is required.");

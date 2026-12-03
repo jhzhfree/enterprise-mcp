@@ -6,6 +6,7 @@ import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.runtime.RuntimeSnapshot.View;
 import io.enterprisemcp.store.PublisherStore;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -21,17 +22,22 @@ public class McpRuntime {
     private final OperationCatalog catalog;
     private final RestExecutor rest;
     private final Cursors cursors;
+    private final ApprovedWrites writes;
+    private final MeterRegistry meters;
 
     public record ResourceValue(String uri, String mimeType, String text) {}
 
     public McpRuntime(RuntimeSnapshot snapshots, PublisherStore store, CapabilityContracts contracts,
-                      OperationCatalog catalog, RestExecutor rest, Cursors cursors) {
+                      OperationCatalog catalog, RestExecutor rest, Cursors cursors, ApprovedWrites writes,
+                      MeterRegistry meters) {
         this.snapshots = snapshots;
         this.store = store;
         this.contracts = contracts;
         this.catalog = catalog;
         this.rest = rest;
         this.cursors = cursors;
+        this.writes = writes;
+        this.meters = meters;
     }
 
     public View open(RequestContext request, String tenant, String slug, String action) {
@@ -78,8 +84,17 @@ public class McpRuntime {
             target = tool.key();
             JsonNode normalized = Contracts.normalize(tool.inputSchema(), arguments);
             requireAsset(scope, normalized.path("asset_id").textValue());
-            audit(view, "MCP_CALL", target, "STARTED", start);
-            JsonNode result = rest.execute(catalog.find(view.tenant(), tool.operation()), view.actor(), normalized, tool.outputSchema());
+            var operation = catalog.find(view.tenant(), tool.operation());
+            JsonNode result;
+            if (operation.definition().writes()) {
+                if (!scope.maySubmitWrite()) {
+                    throw Problem.unavailable();
+                }
+                result = writes.invoke(view, operation, tool, normalized);
+            } else {
+                audit(view, "MCP_CALL", target, "STARTED", start);
+                result = rest.execute(operation, view.actor(), normalized, tool.outputSchema());
+            }
             audit(view, "MCP_CALL", target, "OK", start);
             return result;
         } catch (Problem e) {
@@ -117,6 +132,10 @@ public class McpRuntime {
             audit(view, "MCP_READ", target, e.code(), start);
             throw e;
         }
+    }
+
+    public boolean readOnly(View view, Tool tool) {
+        return !contracts.writes(view.tenant(), tool);
     }
 
     public String prompt(View view, String name, Map<String, String> arguments) {
@@ -161,7 +180,10 @@ public class McpRuntime {
     }
 
     private void audit(View view, String action, String target, String result, long start) {
-        store.audit(view.request(), view.slug(), view.releaseId(), action, target, result,
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+        long elapsed = System.nanoTime() - start;
+        store.audit(view.request(), view.slug(), view.releaseId(), action, target, result, TimeUnit.NANOSECONDS.toMillis(elapsed));
+        if (!"STARTED".equals(result)) {
+            meters.timer("emp.mcp.actions", "action", action, "result", result).record(elapsed, TimeUnit.NANOSECONDS);
+        }
     }
 }

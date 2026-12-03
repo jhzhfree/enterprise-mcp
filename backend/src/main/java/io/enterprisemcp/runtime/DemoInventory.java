@@ -14,8 +14,10 @@ import java.net.URI;
 import java.security.SecureRandom;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -23,6 +25,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class DemoInventory {
     public static final String OPERATION = "inventory_disk_read";
+    public static final String WRITE_OPERATION = "maintenance_request_create";
+    private static final String WRITE_SUFFIX = "/maintenance-requests";
     private static final String PREFIX = "/inventory/assets/";
     private static final String SUFFIX = "/disk";
     private static final Map<String, Map<String, Integer>> INVENTORY = Map.of(
@@ -34,6 +38,10 @@ public class DemoInventory {
     private final ExecutorService executor;
     private final byte[] signingKey = new byte[32];
     private final AtomicInteger requests = new AtomicInteger();
+    private final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
+    private final AtomicBoolean loseReply = new AtomicBoolean();
+
+    private record Ticket(String tenant, String asset, String note, JsonNode response) {}
 
     public DemoInventory(ObjectMapper mapper, @Value("${EMP_DEMO:false}") boolean enabled) throws IOException {
         this.mapper = mapper;
@@ -55,12 +63,26 @@ public class DemoInventory {
     public byte[] signingKey() { return signingKey.clone(); }
     public URI origin() { return URI.create("http://127.0.0.1:" + server.getAddress().getPort()); }
     public int requestCount() { return requests.get(); }
+    public int writeCount() { return tickets.size(); }
+    public void loseNextWriteReply() { loseReply.set(true); }
 
     public Definition operation() {
         return new Definition(OPERATION, "模拟资产磁盘查询", INVENTORY.keySet(), "demo:inventory", "127.0.0.1",
                 false, PREFIX + "{asset}" + SUFFIX, Map.of(), Map.of("asset_id", "/assetId",
                 "mount", "/disk/mount", "usage_percent", "/disk/usedPercent"),
-                null, null, 1800, fixture("SERVER-001", 68));
+                null, null, 1800, fixture("SERVER-001", 68), null, null);
+    }
+
+    Definition writeOperation() {
+        return new Definition(WRITE_OPERATION, "模拟维护工单", INVENTORY.keySet(), "demo:inventory", "127.0.0.1",
+                false, PREFIX + "{asset}" + WRITE_SUFFIX, Map.of(), Map.of("asset_id", "/assetId",
+                "maintenance_id", "/maintenanceId", "status", "/status"),
+                null, null, 1800, ticketResult("SERVER-001", "sample-ticket"), OperationCatalog.Mode.APPROVED_WRITE,
+                Map.of("note", "note"));
+    }
+
+    private JsonNode ticketResult(String asset, String id) {
+        return mapper.valueToTree(Map.of("assetId", asset, "maintenanceId", id, "status", "queued"));
     }
 
     private JsonNode fixture(String asset, int used) {
@@ -72,14 +94,16 @@ public class DemoInventory {
         requests.incrementAndGet();
         try (exchange) {
             String path = exchange.getRequestURI().getRawPath();
-            if (!"GET".equals(exchange.getRequestMethod()) || !path.endsWith(SUFFIX)
-                    || path.length() <= PREFIX.length() + SUFFIX.length()) {
+            boolean write = "POST".equals(exchange.getRequestMethod()) && path.endsWith(WRITE_SUFFIX);
+            String suffix = write ? WRITE_SUFFIX : SUFFIX;
+            if ((!write && !"GET".equals(exchange.getRequestMethod())) || !path.endsWith(suffix)
+                    || path.length() <= PREFIX.length() + suffix.length()) {
                 exchange.sendResponseHeaders(404, -1);
                 return;
             }
-            String asset = path.substring(PREFIX.length(), path.length() - SUFFIX.length());
+            String asset = path.substring(PREFIX.length(), path.length() - suffix.length());
             var claims = IdentityAssertion.verify(mapper, signingKey, exchange.getRequestHeaders().getFirst(IdentityAssertion.HEADER),
-                    OPERATION, asset);
+                    write ? WRITE_OPERATION : OPERATION, asset);
             if (claims == null || !Checks.asset(asset) || claims.tenant() == null) {
                 exchange.sendResponseHeaders(404, -1);
                 return;
@@ -89,11 +113,43 @@ public class DemoInventory {
                 exchange.sendResponseHeaders(404, -1);
                 return;
             }
-            byte[] body = mapper.writeValueAsBytes(fixture(asset, used));
-            exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, body.length);
-            exchange.getResponseBody().write(body);
+            if (write) {
+                createTicket(exchange, claims, asset);
+            } else {
+                respond(exchange, 200, fixture(asset, used));
+            }
         }
+    }
+
+    private void createTicket(HttpExchange exchange, IdentityAssertion.Claims claims, String asset) throws IOException {
+        String key = exchange.getRequestHeaders().getFirst("Idempotency-Key");
+        byte[] body = exchange.getRequestBody().readNBytes(1025);
+        if (!Checks.uuid(key) || !key.equals(claims.operationId()) || body.length > 1024) {
+            exchange.sendResponseHeaders(400, -1);
+            return;
+        }
+        JsonNode input = mapper.readTree(body);
+        String note = input == null ? null : input.path("note").textValue();
+        if (note == null || note.isBlank() || note.length() > 256) {
+            exchange.sendResponseHeaders(400, -1);
+            return;
+        }
+        var candidate = new Ticket(claims.tenant(), asset, note, ticketResult(asset, key));
+        Ticket stored = tickets.putIfAbsent(key, candidate);
+        if (stored != null && !stored.equals(candidate)) {
+            exchange.sendResponseHeaders(409, -1);
+        } else if (loseReply.compareAndSet(true, false)) {
+            exchange.sendResponseHeaders(503, -1);
+        } else {
+            respond(exchange, stored == null ? 201 : 200, candidate.response());
+        }
+    }
+
+    private void respond(HttpExchange exchange, int status, JsonNode result) throws IOException {
+        byte[] body = mapper.writeValueAsBytes(result);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, body.length);
+        exchange.getResponseBody().write(body);
     }
 
     @PreDestroy

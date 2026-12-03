@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { Beaker, ChevronDown, ListPlus, Plus, Save, Trash2 } from '@lucide/vue'
 import { type Api, describeError } from '../api'
-import { blankCapability, inventoryExample } from '../example'
+import { blankCapability, inventoryExample, maintenanceExample } from '../example'
 import { kindNames, type Capability, type Draft, type Kind, type Operation, type Service, type TestReport } from '../types'
 
 const props = defineProps<{
@@ -27,6 +27,8 @@ const rows = ref(props.service.draft.capabilities.map(editor))
 const kinds = Object.entries(kindNames) as [Kind, string][]
 const selectedKind = ref<Kind>('TOOL')
 const canInsertExample = computed(() => rows.value.length === 0 && props.operations.some(op => op.key === 'inventory_disk_read'))
+const canInsertMaintenance = computed(() => !rows.value.some(row => row.cap.key === 'request_maintenance')
+  && props.operations.some(op => op.key === 'maintenance_request_create'))
 const initial = fingerprint()
 const dirty = computed(() => fingerprint() !== initial)
 const busy = ref('')
@@ -37,7 +39,7 @@ function fingerprint() {
 }
 
 function add() {
-  rows.value.push(editor(blankCapability(selectedKind.value, props.operations[0]?.key)))
+  rows.value.push(editor(blankCapability(selectedKind.value, props.operations.find(op => !op.approvalRequired)?.key)))
 }
 
 function payload(): Draft {
@@ -113,6 +115,8 @@ async function test() {
         <div v-if="canWrite" class="toolbar">
           <button v-if="canInsertExample" type="button" class="secondary" :disabled="!!busy"
             @click="rows = inventoryExample().map(editor)"><ListPlus :size="17" /> 插入巡检示例</button>
+          <button v-if="canInsertMaintenance" type="button" class="secondary" :disabled="!!busy || rows.length >= 100"
+            @click="rows.push(editor(maintenanceExample()))"><ListPlus :size="17" /> 加入维护工单示例</button>
           <select v-model="selectedKind" aria-label="能力类型"><option v-for="[id, label] in kinds" :key="id" :value="id">{{ label }}</option></select>
           <button type="button" class="secondary" :disabled="!!busy || rows.length >= 100" @click="add"><Plus :size="16" /> 添加能力</button>
         </div>
@@ -128,7 +132,8 @@ async function test() {
           <label v-if="row.cap.kind === 'TOOL' || row.cap.kind === 'TEMPLATE'" class="full-width">后端操作
             <select v-model="row.cap.operation" required>
               <option disabled value="">选择预登记操作</option>
-              <option v-for="operation in operations" :key="operation.key" :value="operation.key">{{ operation.title }} · {{ operation.key }}</option>
+              <option v-for="operation in operations.filter(op => row.cap.kind === 'TOOL' || !op.approvalRequired)" :key="operation.key"
+                :value="operation.key">{{ operation.title }} · {{ operation.approvalRequired ? '需审批' : '只读' }}</option>
             </select>
           </label>
           <template v-if="row.cap.kind === 'TOOL'">

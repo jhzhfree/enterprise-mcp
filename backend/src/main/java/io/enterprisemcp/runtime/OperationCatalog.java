@@ -1,5 +1,6 @@
 package io.enterprisemcp.runtime;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.enterprisemcp.config.JsonSupport;
@@ -21,6 +22,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -30,25 +32,36 @@ public class OperationCatalog {
     private static final Pattern POINTER = Pattern.compile("(?:/[a-zA-Z0-9_-]{1,64}){1,8}");
     private static final Pattern ENV = Pattern.compile("EMP_UPSTREAM_[A-Z0-9_]{1,64}");
 
+    public enum Mode { APPROVED_WRITE }
+
     public record Definition(String key, String title, Set<String> tenants, String origin, String pinnedIpv4,
                              boolean allowPrivate, String path, Map<String, String> query,
                              Map<String, String> output, String assertionKeyEnv, String credentialEnv,
-                             int timeoutMs, JsonNode fixture) {}
+                             int timeoutMs, JsonNode fixture,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Mode mode,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, String> body) {
+        public boolean writes() { return mode == Mode.APPROVED_WRITE; }
+    }
 
     public record Operation(Definition definition, URI origin, InetAddress address, String fingerprint,
                             byte[] assertionKey, String serviceCredential) {}
 
-    public record OperationView(String key, String title, Set<String> queryArguments, Set<String> outputFields) {}
+    public record OperationView(String key, String title, Set<String> queryArguments, Set<String> outputFields,
+                                boolean approvalRequired, Set<String> bodyArguments) {}
 
     private final Map<String, Operation> operations;
+    private final Environment environment;
 
-    public OperationCatalog(ObjectMapper mapper, JsonSupport json, DemoInventory demo,
-                            @Value("${EMP_CONNECTORS_FILE:}") String file) throws IOException {
+    public OperationCatalog(ObjectMapper mapper, JsonSupport json, DemoInventory demo, Environment environment,
+                            @Value("${EMP_CONNECTORS_FILE:}") String file,
+                            @Value("${EMP_ENABLE_WRITES:false}") boolean writesEnabled) throws IOException {
+        this.environment = environment;
         Map<String, Operation> loaded = new HashMap<>();
         if (demo.enabled()) {
-            Definition fixture = demo.operation();
-            loaded.put(fixture.key(), new Operation(fixture, demo.origin(), demo.address(),
-                    fingerprint(json, fixture), demo.signingKey(), null));
+            registerDemo(loaded, demo, demo.operation(), json);
+            if (writesEnabled) {
+                registerDemo(loaded, demo, demo.writeOperation(), json);
+            }
         }
         if (!file.isBlank()) {
             Definition[] definitions;
@@ -57,7 +70,12 @@ public class OperationCatalog {
             } catch (IOException e) {
                 throw new IOException("Unable to read EMP_CONNECTORS_FILE");
             }
+            Checks.demand(definitions != null && definitions.length <= 100, "Too many registered operations.");
             for (Definition definition : definitions) {
+                Checks.demand(definition != null, "A registered operation is missing.");
+                if (definition.writes() && !writesEnabled) {
+                    continue;
+                }
                 Operation operation = load(definition, json);
                 Checks.demand(loaded.putIfAbsent(definition.key(), operation) == null, "Duplicate operation key.");
             }
@@ -65,12 +83,18 @@ public class OperationCatalog {
         operations = Map.copyOf(loaded);
     }
 
+    private void registerDemo(Map<String, Operation> loaded, DemoInventory demo, Definition definition, JsonSupport json) {
+        loaded.put(definition.key(), new Operation(definition, demo.origin(), demo.address(),
+                fingerprint(json, definition), demo.signingKey(), null));
+    }
+
     public List<OperationView> visible(String tenant) {
         return operations.values().stream().map(Operation::definition)
                 .filter(definition -> definition.tenants().contains(tenant))
                 .sorted(Comparator.comparing(Definition::key))
                 .map(definition -> new OperationView(definition.key(), definition.title(),
-                        Set.copyOf(definition.query().values()), Set.copyOf(definition.output().keySet())))
+                        Set.copyOf(definition.query().values()), Set.copyOf(definition.output().keySet()), definition.writes(),
+                        definition.body() == null ? Set.of() : Set.copyOf(definition.body().values())))
                 .toList();
     }
 
@@ -80,6 +104,11 @@ public class OperationCatalog {
             throw Problem.invalid("The selected operation is unavailable for this tenant.");
         }
         return operation;
+    }
+
+    public boolean writes(String tenant, String key) {
+        Operation operation = key == null ? null : operations.get(key);
+        return operation != null && operation.definition().tenants().contains(tenant) && operation.definition().writes();
     }
 
     public boolean matches(String tenant, String key, String expected) {
@@ -98,7 +127,15 @@ public class OperationCatalog {
         Checks.demand(definition.query() != null && definition.query().size() <= 12
                 && definition.query().entrySet().stream()
                 .allMatch(entry -> Checks.asset(entry.getKey()) && Checks.name(entry.getValue())
-                        && !"asset_id".equals(entry.getValue())), "Invalid operation query mapping.");
+                        && !Set.of("asset_id", "request_key").contains(entry.getValue())), "Invalid operation query mapping.");
+        if (definition.writes()) {
+            Checks.demand(definition.body() != null && !definition.body().isEmpty() && definition.body().size() <= 16
+                    && definition.body().entrySet().stream().allMatch(entry -> Checks.name(entry.getKey())
+                    && Checks.name(entry.getValue()) && !"request_key".equals(entry.getValue())),
+                    "Approved writes require a closed JSON body mapping.");
+        } else {
+            Checks.demand(definition.body() == null, "A read-only operation cannot have a request body.");
+        }
         Checks.demand(definition.output() != null && !definition.output().isEmpty() && definition.output().size() <= 24
                 && definition.output().entrySet().stream().allMatch(entry -> Checks.name(entry.getKey())
                 && entry.getValue() != null && POINTER.matcher(entry.getValue()).matches()), "Invalid operation output mapping.");
@@ -117,7 +154,7 @@ public class OperationCatalog {
         Definition stable = new Definition(definition.key(), definition.title(), new TreeSet<>(definition.tenants()),
                 definition.origin(), definition.pinnedIpv4(), definition.allowPrivate(), definition.path(),
                 definition.query(), definition.output(), definition.assertionKeyEnv(), definition.credentialEnv(),
-                definition.timeoutMs(), definition.fixture());
+                definition.timeoutMs(), definition.fixture(), definition.mode(), definition.body());
         return json.hash(stable);
     }
 
@@ -162,7 +199,7 @@ public class OperationCatalog {
 
     private String readRef(String ref) {
         Checks.demand(ref != null && ENV.matcher(ref).matches(), "Invalid operation secret reference.");
-        String value = System.getenv(ref);
+        String value = environment.getProperty(ref);
         Checks.demand(value != null && !value.isBlank(), "An operation secret binding is missing.");
         return value;
     }

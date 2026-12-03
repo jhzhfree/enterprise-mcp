@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test -s backend/target/enterprise-mcp.jar
+emp_out="$(realpath -m "${1:-.local/release}")"
+mkdir -p "$emp_out"
+emp_version="$(python3 -c 'from xml.etree import ElementTree as E; print(E.parse("backend/pom.xml").getroot().find("{*}version").text)')"
+emp_artifact_version="$(unzip -p backend/target/enterprise-mcp.jar META-INF/maven/io.enterprisemcp/enterprise-mcp/pom.properties | sed -n 's/^version=//p')"
+if [[ "$emp_artifact_version" != "$emp_version" ]]; then
+    printf 'Build version %s before packaging the release.\n' "$emp_version" >&2
+    exit 1
+fi
+emp_revision="$(git rev-parse HEAD)"
+emp_arch="$(docker version --format '{{.Server.Arch}}')"
+emp_image="enterprise-mcp:$emp_version"
+docker build --build-arg "APP_VERSION=$emp_version" --build-arg "APP_REVISION=$emp_revision" -t "$emp_image" .
+mvn -B -ntp -f backend/pom.xml org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom
+npm --prefix frontend sbom --omit=dev --package-lock-only --sbom-format=cyclonedx --sbom-type=application >"$emp_out/console.cdx.json"
+cp backend/target/bom.json "$emp_out/backend.cdx.json"
+cp backend/target/enterprise-mcp.jar "$emp_out/enterprise-mcp-$emp_version.jar"
+tar -czf "$emp_out/enterprise-mcp-deployment-$emp_version.tar.gz" deploy docs README.md
+docker save "$emp_image" | gzip -n >"$emp_out/enterprise-mcp-image-linux-$emp_arch-$emp_version.tar.gz"
+printf 'version=%s\nrevision=%s\nimage=%s\narchitecture=linux/%s\n' \
+    "$emp_version" "$emp_revision" "$(docker image inspect "$emp_image" --format '{{.Id}}')" "$emp_arch" >"$emp_out/BUILD-METADATA"
+(
+    cd "$emp_out"
+    sha256sum backend.cdx.json console.cdx.json BUILD-METADATA \
+        "enterprise-mcp-$emp_version.jar" "enterprise-mcp-deployment-$emp_version.tar.gz" \
+        "enterprise-mcp-image-linux-$emp_arch-$emp_version.tar.gz" >SHA256SUMS
+    sha256sum --check SHA256SUMS
+)

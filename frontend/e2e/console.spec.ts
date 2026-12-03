@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
+import { maintenanceExample } from '../src/example'
 
 function operator(role: 'AUTHOR' | 'REVIEWER' | 'AUDITOR'): string {
   if (!process.env.EMP_BOOTSTRAP_FILE) throw new Error('Set EMP_BOOTSTRAP_FILE to the development operator seed file.')
@@ -130,4 +131,65 @@ test('移动宽度下可登录且刷新后清除管理会话', async ({ page, re
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.reload()
   await expect(page.getByRole('heading', { name: '登录控制台' })).toBeVisible()
+})
+
+test('业务审批控制台核对并批准工单，Agent 以同一请求标识完成写入', async ({ page, request }) => {
+  const suffix = randomUUID().slice(0, 8)
+  const slug = 'ui-maintenance-' + suffix
+  const title = '工单审批 ' + suffix
+  const agent = 'write-agent-' + suffix
+  const route = '/services/' + slug
+
+  async function admin(role: 'AUTHOR' | 'REVIEWER', method: string, path: string, data: object | undefined, status: number) {
+    const response = await request.fetch('/api/admin/v1' + path, {
+      method, data, headers: { authorization: 'Bearer ' + operator(role) },
+    })
+    expect(response.status(), method + ' ' + path).toBe(status)
+    return (await response.json()).data
+  }
+
+  await admin('AUTHOR', 'POST', '/services', { slug, name: title }, 201)
+  const draft = { name: title, description: '', instructions: '', capabilities: [maintenanceExample()] }
+  await admin('AUTHOR', 'PUT', route + '/draft', { expectedDraftVersion: 0, draft }, 200)
+  const report = await admin('AUTHOR', 'POST', route + '/tests', { expectedDraftVersion: 1 }, 201)
+  const release = await admin('AUTHOR', 'POST', route + '/releases', { version: '1.0.0',
+    expectedDraftVersion: 1, expectedEpoch: 0, reportId: report.id, summary: '部署模拟工单工具' }, 201)
+  const candidate = route + '/releases/' + release.id
+  await admin('REVIEWER', 'POST', candidate + '/review',
+    { manifestHash: release.manifestHash, approve: true, note: '已检查模拟工单' }, 200)
+  await admin('AUTHOR', 'POST', candidate + '/activate', { manifestHash: release.manifestHash, expectedEpoch: 0 }, 200)
+  await admin('AUTHOR', 'POST', '/subjects', { slug: agent, name: '工单 Agent' }, 201)
+  const key = await admin('AUTHOR', 'POST', '/subjects/' + agent + '/api-keys', { days: 1 }, 201)
+  const grant = route + '/grants/' + agent
+  const policy = await admin('AUTHOR', 'GET', grant, undefined, 200)
+  await admin('AUTHOR', 'PUT', grant, { expectedPolicyEpoch: policy.policyEpoch, connect: true,
+    capabilities: [{ kind: 'TOOL', key: 'request_maintenance', discover: true, use: true, submitWrite: true,
+      allowedAssets: ['SERVER-001'] }] }, 200)
+
+  const args = { request_key: randomUUID(), asset_id: 'SERVER-001', note: '维修窗口内安排巡检' }
+  const call = async () => {
+    const response = await request.post('/mcp/acme/' + slug + '/legacy', {
+      headers: { authorization: 'Bearer ' + key.secret, accept: 'application/json, text/event-stream' },
+      data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'request_maintenance', arguments: args } },
+    })
+    expect(response.status()).toBe(200)
+    return (await response.json()).result
+  }
+  expect((await call()).content[0].text).toContain('WRITE_APPROVAL_REQUIRED')
+  await page.goto('/')
+  await login(page, 'REVIEWER')
+  await page.getByRole('button', { name: '打开 ' + title }).click()
+  await page.getByRole('navigation', { name: '服务管理' }).getByRole('button', { name: '业务审批' }).click()
+  await page.getByRole('button', { name: '打开申请' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText(new RegExp(args.note))).toBeVisible()
+  await dialog.getByLabel('审批意见').fill('确认资产和维护窗口')
+  await dialog.getByRole('button', { name: '批准申请' }).click()
+  await expect(page.getByText('已批准。Agent 可使用原 request_key 执行。')).toBeVisible()
+  const executed = await call()
+  expect(executed.isError).toBe(false)
+  expect(executed.structuredContent.status).toBe('queued')
+  expect((await call()).structuredContent.maintenance_id).toBe(executed.structuredContent.maintenance_id)
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(page.getByRole('cell', { name: '已完成' })).toBeVisible()
 })

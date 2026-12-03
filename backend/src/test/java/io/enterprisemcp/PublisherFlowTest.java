@@ -7,6 +7,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.enterprisemcp.config.Bootstrap.TenantSeed;
 import io.enterprisemcp.runtime.DemoInventory;
+import io.enterprisemcp.security.ExternalIdentities;
+import io.modelcontextprotocol.modern.client.transport.HttpClientMcpTransport;
+import io.modelcontextprotocol.modern.client.transport.McpHttpRequestCustomizer;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
@@ -29,7 +32,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PublisherFlowTest {
@@ -49,9 +54,22 @@ class PublisherFlowTest {
                     "usage_percent", Map.of("type", "number", "minimum", 0, "maximum", 100)),
             "required", List.of("asset_id", "mount", "usage_percent"));
 
+    private static final String WRITE_TOOL = "request_maintenance";
+    private static final OAuthFixture IDP = new OAuthFixture();
+
+    @DynamicPropertySource
+    static void features(DynamicPropertyRegistry registry) {
+        registry.add("EMP_OAUTH_CONFIG_FILE", () -> IDP.configPath);
+        registry.add("EMP_PUBLIC_ORIGIN", () -> OAuthFixture.ORIGIN);
+        registry.add("EMP_MODERN_ENABLED", () -> true);
+        registry.add("EMP_ENABLE_WRITES", () -> true);
+        registry.add("EMP_WRITE_DATA_KEY", () -> IDP.writeDataKey);
+    }
+
     @LocalServerPort int port;
     @Autowired ObjectMapper mapper;
     @Autowired DemoInventory demo;
+    @Autowired ExternalIdentities identities;
 
     String author;
     String reviewer;
@@ -321,6 +339,228 @@ class PublisherFlowTest {
         request(port, author, "PUT", API + path, Map.of("expectedPolicyEpoch", epoch,
                 "connect", true, "capabilities", List.of(scope("TOOL", TOOL, ASSET))), 409);
         assertThat(rpc(port, "acme", service, agent.secret(), "tools/list", Map.of()).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void modernSdkDiscoversCallsAndEnforcesWireHeaders() throws Exception {
+        String service = slug("modern");
+        setupDraft(author, service, "modern guide", sampleCapabilities(true));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("TOOL", TOOL, ASSET), scope("RESOURCE", RESOURCE),
+                scope("TEMPLATE", TEMPLATE, ASSET), scope("PROMPT", PROMPT)));
+        String route = "/mcp/acme/" + service + "/modern";
+        var transport = HttpClientMcpTransport.builder("http://127.0.0.1:" + port + route)
+                .requestCustomizer(McpHttpRequestCustomizer.fromSync((request, headers, ctx) ->
+                        headers.set("Authorization", "Bearer " + agent.secret()))).build();
+        var client = io.modelcontextprotocol.modern.client.McpClient.sync(transport).build();
+        var discovery = client.discover();
+        assertThat(discovery.supportedVersions()).containsExactly("2026-07-28");
+        assertThat(discovery.ttlMs()).isZero();
+        assertThat(discovery.cacheScope().toString()).isEqualToIgnoringCase("private");
+        assertThat(discovery.instructions()).isEqualTo("只读巡检");
+        assertThat(client.tools().list().tools()).hasSize(1);
+        assertThat(client.tool(TOOL).arguments(Map.of("asset_id", ASSET)).call().isError()).isFalse();
+        assertThat(client.resources().list().resources()).hasSize(1);
+        assertThat(client.resourceTemplates().list().resourceTemplates()).hasSize(1);
+        assertThat(client.resource(RESOURCE).read().contents()).hasSize(1);
+        assertThat(client.prompts().list().prompts()).hasSize(1);
+        assertThat(client.prompt(PROMPT).arguments(Map.of("asset_group", "team")).get().messages()).hasSize(1);
+
+        var modern = io.modelcontextprotocol.modern.McpSchema.MetaKeys.PROTOCOL_VERSION;
+        Map<String, Object> params = Map.of("_meta", Map.of(modern, "2026-07-28",
+                io.modelcontextprotocol.modern.McpSchema.MetaKeys.CLIENT_CAPABILITIES, Map.of()));
+        var result = send(port, agent.secret(), "POST", route, Map.of("method", "tools/list", "jsonrpc", "2.0", "id", 1,
+                "params", params), Map.of("Mcp-Method", "resources/list", "MCP-Protocol-Version", "2026-07-28"));
+        assertThat(result.statusCode()).isEqualTo(400);
+        assertThat(json(result).path("error").path("message").asText()).contains("header");
+        assertThat(send(port, agent.secret(), "GET", route, null, Map.of()).statusCode()).isEqualTo(405);
+    }
+
+    @Test
+    void oauthMetadataAndBearerRequireIssuerSubjectAudienceScopeAndTokenType() throws Exception {
+        String service = slug("oauth");
+        setupDraft(author, service, "guide", sampleCapabilities(false));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("TOOL", TOOL, ASSET)));
+        String ext = slug("external");
+        String identityPath = "/subjects/" + agent.slug() + "/external-identity";
+        request(port, author, "PUT", API + identityPath, Map.of(
+                "issuer", OAuthFixture.ISSUER, "externalSubject", ext, "bind", true), 204);
+        String path = endpoint("acme", service);
+        String resource = OAuthFixture.ORIGIN + path;
+        String metadata = "/.well-known/oauth-protected-resource" + path;
+        var challenge = rpc(port, "acme", service, null, "tools/list", Map.of());
+        assertThat(challenge.statusCode()).isEqualTo(401);
+        assertThat(challenge.headers().allValues("WWW-Authenticate").toString()).contains(OAuthFixture.ORIGIN + metadata);
+        var document = json(request(port, null, "GET", metadata, null, 200));
+        assertThat(document.path("resource").asText()).isEqualTo(resource);
+        assertThat(document.path("authorization_servers").toString()).contains(OAuthFixture.ISSUER);
+        String key = IDP.access(OAuthFixture.ISSUER, ext, resource, "mcp:access", null, "at+jwt", 120);
+        assertThat(rpcResult(port, "acme", service, key, "tools/list", Map.of()).path("tools")).hasSize(1);
+        assertThat(rpc(port, "acme", service, IDP.access(OAuthFixture.ISSUER, ext, resource + "/other", "mcp:access", null, "at+jwt", 120),
+                "tools/list", Map.of()).statusCode()).isEqualTo(401);
+        assertThat(rpc(port, "acme", service, IDP.access(OAuthFixture.ISSUER, ext, resource, "profile", null, "at+jwt", 120),
+                "tools/list", Map.of()).statusCode()).isEqualTo(403);
+        assertThat(rpc(port, "acme", service, IDP.access(OAuthFixture.ISSUER, ext, resource, "mcp:access", null, "JWT", 120),
+                "tools/list", Map.of()).statusCode()).isEqualTo(401);
+        assertThat(rpc(port, "acme", service, IDP.access(OAuthFixture.ISSUER, ext, resource, "mcp:access", null, "at+jwt", -1),
+                "tools/list", Map.of()).statusCode()).isEqualTo(401);
+        assertThat(rpc(port, "acme", service, IDP.access("https://other.example.test", ext, resource, "mcp:access", null, "at+jwt", 120),
+                "tools/list", Map.of()).statusCode()).isEqualTo(401);
+        data(author, "PUT", "/subjects/" + agent.slug() + "/status", Map.of("enabled", false, "reason", "Operator suspension"), 200);
+        assertThat(rpc(port, "acme", service, key, "tools/list", Map.of()).statusCode()).isEqualTo(401);
+        assertThat(rpc(port, "acme", service, agent.secret(), "tools/list", Map.of()).statusCode()).isEqualTo(401);
+        data(author, "PUT", "/subjects/" + agent.slug() + "/status", Map.of("enabled", true, "reason", "Operator restoration"), 200);
+        request(port, author, "PUT", API + identityPath,
+                Map.of("issuer", OAuthFixture.ISSUER, "externalSubject", ext, "bind", false), 204);
+        assertThat(rpc(port, "acme", service, key, "tools/list", Map.of()).statusCode()).isEqualTo(401);
+
+        String externalAuthor = slug("operator");
+        identities.bind("acme", "author", OAuthFixture.ISSUER, externalAuthor);
+        String management = IDP.access(OAuthFixture.ISSUER, externalAuthor, OAuthFixture.ORIGIN + API, "emp:admin", null, "at+jwt", 120);
+        assertThat(data(management, "GET", "/session", null, 200).path("role").asText()).isEqualTo("AUTHOR");
+        request(port, key, "GET", API + "/session", null, 401);
+    }
+
+    @Test
+    void dpopRejectsReplayAcrossInstancesAndCannotDowngradeToBearer() throws Exception {
+        String service = slug("dpop");
+        setupDraft(author, service, "guide", sampleCapabilities(false));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("TOOL", TOOL, ASSET)));
+        String ext = slug("proof-agent");
+        identities.bind("acme", agent.slug(), OAuthFixture.DPOP_ISSUER, ext);
+        var proofKey = IDP.proofKey();
+        String path = endpoint("acme", service);
+        String resource = OAuthFixture.ORIGIN + path;
+        String token = IDP.access(OAuthFixture.DPOP_ISSUER, ext, resource, "mcp:access", proofKey, "at+jwt", 120);
+        String proof = IDP.proof(proofKey, token, "POST", resource);
+        assertThat(rpc(port, "acme", service, token, "tools/list", Map.of()).statusCode()).isEqualTo(401);
+        assertThat(dpop(port, path, token, IDP.proof(proofKey, token, "GET", resource)).statusCode()).isEqualTo(401);
+        assertThat(dpop(port, path, token, IDP.proof(proofKey, token, "POST", resource + "/different")).statusCode()).isEqualTo(401);
+        assertThat(dpop(port, path, token, IDP.proof(proofKey, "test-token", "POST", resource)).statusCode()).isEqualTo(401);
+        assertThat(dpop(port, path, token, IDP.proof(IDP.proofKey(), token, "POST", resource)).statusCode()).isEqualTo(401);
+        assertThat(dpop(port, path, token, proof).statusCode()).isEqualTo(200);
+        try (var second = new SpringApplicationBuilder(PublisherApplication.class).run("--server.port=0",
+                "--EMP_PUBLIC_ORIGIN=" + OAuthFixture.ORIGIN, "--EMP_OAUTH_CONFIG_FILE=" + IDP.configPath)) {
+            int listener = ((ServletWebServerApplicationContext) second).getWebServer().getPort();
+            var replay = dpop(listener, path, token, proof);
+            assertThat(replay.statusCode()).isEqualTo(401);
+            assertThat(json(replay).path("code").asText()).isEqualTo("INVALID_DPOP_PROOF");
+            assertThat(dpop(listener, path, token, IDP.proof(proofKey, token, "POST", resource)).statusCode()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void approvedWriteIsIndependentlyReviewedAndSentAtMostOnce() throws Exception {
+        String service = slug("write");
+        setupDraft(author, service, "guide", List.of(writeTool()));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("TOOL", WRITE_TOOL, ASSET)));
+        Map<String, Object> arguments = writeArgs();
+        int calls = demo.writeCount();
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains("CAPABILITY_UNAVAILABLE");
+        assertThat(writeRows(service).path("items")).isEmpty();
+        grant(author, service, agent, List.of(writeScope()));
+        var requested = call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments);
+        assertThat(requested.toString()).contains("WRITE_APPROVAL_REQUIRED");
+        var row = writeRows(service).path("items").get(0);
+        String id = row.path("id").asText();
+        assertThat(requested.toString()).contains(id);
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains(id);
+        assertThat(writeRows(service).path("items")).hasSize(1);
+        assertThat(demo.writeCount()).isEqualTo(calls);
+        String path = MANAGE + service + "/write-requests/" + id;
+        assertThat(data(author, "GET", path, null, 200).path("arguments").isNull()).isTrue();
+        assertThat(data(reviewer, "GET", path, null, 200).path("arguments").path("note").asText()).isEqualTo("Schedule inspection");
+        request(port, novaReviewer, "GET", API + path, null, 404);
+        request(port, author, "POST", API + path + "/decision", reviewWrite(row), 403);
+        request(port, reviewer, "POST", API + path + "/decision",
+                Map.of("payloadHash", "other", "approve", true, "note", "Incorrect evidence"), 409);
+        data(reviewer, "POST", path + "/decision", reviewWrite(row), 200);
+        try (var threads = Executors.newFixedThreadPool(2)) {
+            var first = threads.submit(() -> call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments));
+            var second = threads.submit(() -> call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments));
+            var results = List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+            assertThat(results).anyMatch(result -> !result.path("isError").asBoolean());
+            assertThat(demo.writeCount()).isEqualTo(calls + 1);
+        }
+        JsonNode completed = call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments);
+        assertThat(completed.path("structuredContent").path("maintenance_id").asText()).isEqualTo(id);
+        assertThat(demo.writeCount()).isEqualTo(calls + 1);
+        var changed = new java.util.HashMap<>(arguments);
+        changed.put("note", "Different work");
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, changed).toString()).contains("WRITE_KEY_CONFLICT");
+        assertThat(data(auditor, "GET", "/audit?service=" + service, null, 200).toString())
+                .contains("WRITE_EXECUTE", "SUCCEEDED").doesNotContain("Schedule inspection");
+    }
+
+    @Test
+    void uncertainWriteNeverRetriesAndPolicyChangesInvalidateApproval() throws Exception {
+        String service = slug("uncertain");
+        setupDraft(author, service, "guide", List.of(writeTool()));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(writeScope()));
+        var arguments = writeArgs();
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains("WRITE_APPROVAL_REQUIRED");
+        var row = writeRows(service).path("items").get(0);
+        String path = MANAGE + service + "/write-requests/" + row.path("id").asText();
+        data(reviewer, "POST", path + "/decision", reviewWrite(row), 200);
+        int calls = demo.writeCount();
+        demo.loseNextWriteReply();
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains("WRITE_OUTCOME_UNKNOWN");
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains("WRITE_OUTCOME_UNKNOWN");
+        assertThat(demo.writeCount()).isEqualTo(calls + 1);
+        var resolved = data(reviewer, "POST", path + "/reconciliation", Map.of("outcome", "APPLIED",
+                "evidence", "The fixture confirms the maintenance request exists"), 200);
+        assertThat(resolved.path("state").asText()).isEqualTo("RECONCILED");
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains("WRITE_RECONCILED");
+        var newer = writeArgs();
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, newer).toString()).contains("WRITE_APPROVAL_REQUIRED");
+        var pending = writeRows(service).path("items").get(0);
+        grant(author, service, agent, List.of(writeScope()));
+        request(port, reviewer, "POST", API + MANAGE + service + "/write-requests/" + pending.path("id").asText()
+                + "/decision", reviewWrite(pending), 409);
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, newer).toString()).contains("WRITE_REQUEST_STALE");
+        assertThat(demo.writeCount()).isEqualTo(calls + 1);
+    }
+
+    private HttpResponse<String> dpop(int listener, String path, String access, String proof) throws Exception {
+        return send(listener, null, "POST", path, Map.of("jsonrpc", "2.0", "id", 1, "method", "tools/list", "params", Map.of()),
+                Map.of("Authorization", "DPoP " + access, "DPoP", proof, "Accept", "application/json, text/event-stream"));
+    }
+
+    private Map<String, Object> writeArgs() {
+        return Map.of("asset_id", ASSET, "request_key", UUID.randomUUID().toString(), "note", "Schedule inspection");
+    }
+
+    private Map<String, Object> writeScope() {
+        return Map.of("kind", "TOOL", "key", WRITE_TOOL, "discover", true, "use", true, "allowedAssets", List.of(ASSET),
+                "submitWrite", true);
+    }
+
+    private Map<String, Object> writeTool() {
+        var fields = Map.of("asset_id", Map.of("type", "string"), "request_key", Map.of("type", "string"),
+                "note", Map.of("type", "string", "maxLength", 256));
+        var outputs = Map.of("asset_id", Map.of("type", "string"), "maintenance_id", Map.of("type", "string"),
+                "status", Map.of("type", "string"));
+        return Map.of("kind", "TOOL", "key", WRITE_TOOL, "title", "维护工单", "operation", DemoInventory.WRITE_OPERATION,
+                "inputSchema", Map.of("type", "object", "properties", fields, "required", fields.keySet(), "additionalProperties", false),
+                "outputSchema", Map.of("type", "object", "properties", outputs, "required", outputs.keySet(), "additionalProperties", false),
+                "sampleArguments", writeArgs());
+    }
+
+    private JsonNode writeRows(String service) throws Exception {
+        return data(reviewer, "GET", MANAGE + service + "/write-requests", null, 200);
+    }
+
+    private Map<String, Object> reviewWrite(JsonNode row) {
+        return Map.of("payloadHash", row.path("payloadHash").asText(), "approve", true, "note", "Checked the targeted operation");
     }
 
     private McpSyncClient client(String tenant, String service, String key) {

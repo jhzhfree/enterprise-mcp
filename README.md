@@ -2,7 +2,7 @@
 
 企业 MCP 服务发布管理平台。开发者将预登记业务操作、静态资料和提示词配置成 MCP 服务，审核人批准冻结的候选版本，Agent 凭独立凭证和明确的数据范围访问活动版本。控制面、运行面和审计使用同一 MySQL 主库。
 
-本仓库交付 **V0.1 只读验证版**，含 Vue 控制台、Java 服务和可重复的模拟资产巡检测试。适用的协议为 MCP 2025-11-25 Legacy Streamable HTTP。外部 IdP、业务写入和 Modern 协议属于后续交付。
+**V1.0.0** 支持 Legacy 2025-11-25 与 Modern 2026-07-28、企业 OAuth/DPoP、需要独立审批的写入、TLS 部署与可审计的版本恢复。按生产文档配置 TLS、MySQL 和身份系统，或用下面的模拟环境验证流程。[生产部署](docs/production.md)
 
 ## 从零启动
 
@@ -38,6 +38,8 @@ node scripts/agent-example.mjs SERVER-001
 unset EMP_AGENT_KEY
 ```
 
+若要在本机启用 Modern 端点和维护工单样例，使用 `EMP_MODERN_ENABLED=true EMP_ENABLE_WRITES=true ./scripts/dev`。通过 **能力草稿 → 加入维护工单示例** 配置工具，向 Agent 单独授予申请写入权限。Agent 首次调用提交申请，审核人在 **业务审批** 查看并批准。Agent 用同一 `request_key` 和参数重新调用，由平台认领一次业务写入。
+
 ## 自动验证
 
 ```bash
@@ -56,9 +58,19 @@ EMP_UI_TEST=1 ./scripts/verify
 
 使用已安装的 Chromium 时，将 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 设置为浏览器可执行文件的绝对路径。已有应用与测试数据库分离，可同时运行。
 
+生产容器验证复用已构建的 JAR，启动要求真实 TLS 的隔离应用和数据库，演练数据库断开及备份恢复。
+
+```bash
+EMP_LOAD_SECONDS=60 ./scripts/verify-release
+./scripts/package-release
+```
+
+指定 `EMP_UPGRADE_REF=8ba8ab12497a036a2413f702c4285f4a274dffc1` 可加测从最初版本迁移，并核对原发布的授权和 REST 绑定。打包命令输出 JAR、容器、部署文件、SBOM 和 SHA-256 清单。
+
 ## 文档
 
-- [V1.1 设计与实现范围](docs/enterprise_mcp_design_v1.1.md)
+- [V1.2 产品设计](docs/enterprise_mcp_design_v1.2.md)
 - [管理 API 的 OpenAPI 契约](docs/openapi.yaml)
-- [部署配置与连接器契约](docs/deployment.md)
-- [验收结果与生产发布门槛](docs/verification.md)
+- [生产部署与运维](docs/production.md)
+- [V1.0 验收结果](docs/verification-v1.0.md)
+- [V0.1 实现基线](docs/enterprise_mcp_design_v1.1.md)

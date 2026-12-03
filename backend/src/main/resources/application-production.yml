@@ -1,0 +1,36 @@
+spring:
+  config:
+    import: optional:configtree:/run/secrets/
+  lifecycle:
+    timeout-per-shutdown-phase: 25s
+server:
+  port: ${EMP_PORT:8443}
+  shutdown: graceful
+  ssl:
+    enabled: true
+    certificate: file:${EMP_TLS_CERT_FILE}
+    certificate-private-key: file:${EMP_TLS_KEY_FILE}
+    enabled-protocols: TLSv1.3,TLSv1.2
+  forward-headers-strategy: none
+  tomcat:
+    max-connections: 2048
+    accept-count: 128
+management:
+  server:
+    port: ${EMP_MANAGEMENT_PORT:9091}
+    address: ${EMP_MANAGEMENT_BIND:127.0.0.1}
+    ssl:
+      enabled: false
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  metrics:
+    distribution:
+      percentiles-histogram:
+        "emp.mcp.actions": true
+  endpoint:
+    health:
+      show-details: never
+EMP_MCP_API_KEYS: ${EMP_MCP_API_KEYS_ENABLED:false}
+EMP_ADMIN_API_KEYS: ${EMP_ADMIN_API_KEYS_ENABLED:false}

@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test -f backend/target/enterprise-mcp.jar
+umask 077
+
+emp_run="$(mktemp -d)"
+emp_name="emp-prod-$$"
+emp_ca="$emp_run/ca.crt"
+emp_db_image=mysql:8.4@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
+emp_host_pid=
+emp_image="enterprise-mcp:verify-$$"
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if [[ -n "$emp_host_pid" ]]; then
+        kill "$emp_host_pid" 2>/dev/null || true
+        wait "$emp_host_pid" 2>/dev/null || true
+    fi
+    if [[ "$status" != 0 ]]; then
+        for failed_log in "$emp_name-publisher-1" "$emp_name-dual-publisher-1" "$emp_name-restore-publisher-1"; do
+            docker logs --tail 30 "$failed_log" 2>/dev/null || true
+        done
+        for host_log in "$emp_run/baseline.log" "$emp_run/migrated.log"; do
+            if [[ -f "$host_log" ]]; then tail -12 "$host_log"; fi
+        done
+    fi
+    docker rm -fv "$emp_name-publisher-1" "$emp_name-dual-publisher-1" "$emp_name-restore-publisher-1" \
+        "$emp_name-db" "$emp_name-restored" >/dev/null 2>&1 || true
+    docker network rm "$emp_name" >/dev/null 2>&1 || true
+    docker image rm "$emp_image" >/dev/null 2>&1 || true
+    rm -rf -- "$emp_run"
+    exit "$status"
+}
+trap cleanup EXIT
+
+free_port() {
+    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+wait_http() {
+    local url="$1"
+    local expected="$2"
+    for ((attempt=0; attempt<55; attempt++)); do
+        local code
+        code="$(curl --max-time 4 -sS --cacert "$emp_ca" --noproxy 'localhost,127.0.0.1' -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)"
+        if [[ "$code" == "$expected" ]]; then return 0; fi
+        sleep 1
+    done
+    printf 'Timed out waiting for HTTP %s at %s\n' "$expected" "$url" >&2
+    return 1
+}
+tls_cert() {
+    local directory="$1"
+    local subject="$2"
+    local san="$3"
+    mkdir -m 0755 "$directory"
+    openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$subject" \
+        -keyout "$directory/tls.key" -out "$emp_run/$subject.csr" 2>/dev/null
+    printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$san" >"$emp_run/$subject.ext"
+    openssl x509 -req -in "$emp_run/$subject.csr" -CA "$emp_ca" -CAkey "$emp_run/ca.key" -CAcreateserial \
+        -out "$directory/tls.crt" -days 1 -extfile "$emp_run/$subject.ext" 2>/dev/null
+    chmod 0444 "$directory/tls.key" "$directory/tls.crt"
+}
+start_mysql() {
+    local name="$1"
+    local host="$2"
+    docker run --detach --name "$name" --network "$emp_name" --network-alias "$host" -p 127.0.0.1::3306 \
+        --mount "type=bind,src=$emp_run/db-tls,dst=/run/emp-tls,readonly" \
+        --env MYSQL_DATABASE --env MYSQL_USER --env MYSQL_PASSWORD --env MYSQL_ROOT_PASSWORD "$emp_db_image" \
+        --require-secure-transport=ON --ssl-ca=/run/emp-tls/ca.crt --ssl-cert=/run/emp-tls/tls.crt \
+        --ssl-key=/run/emp-tls/tls.key >/dev/null
+}
+wait_mysql() {
+    local container="$1"
+    for ((attempt=0; attempt<60; attempt++)); do
+        if docker exec "$container" sh -ec 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --host=127.0.0.1 --ssl-mode=REQUIRED --user="$MYSQL_USER" "$MYSQL_DATABASE" --execute="SELECT 1"' >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    printf 'Timed out waiting for MySQL TLS\n' >&2
+    return 1
+}
+compose_up() {
+    EMP_TLS_PORT="$2" EMP_DB_URL="$3" docker compose -f deploy/compose.yaml -p "$1" up -d publisher
+}
+stop_host() {
+    kill "$emp_host_pid"
+    wait "$emp_host_pid" || true
+    emp_host_pid=
+}
+
+python3 scripts/local-config.py "$emp_run"
+source "$emp_run/database.env"
+export MYSQL_DATABASE=emp MYSQL_USER=emp MYSQL_PASSWORD="$EMP_DB_PASSWORD" MYSQL_ROOT_PASSWORD="$EMP_DB_ROOT_PASSWORD"
+openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes -subj '/CN=EMP isolated release test CA' \
+    -keyout "$emp_run/ca.key" -out "$emp_ca" 2>/dev/null
+tls_cert "$emp_run/app-tls" localhost 'DNS:localhost,IP:127.0.0.1'
+tls_cert "$emp_run/db-tls" database 'DNS:database,DNS:restored-database,IP:127.0.0.1'
+install -m 0444 "$emp_ca" "$emp_run/db-tls/ca.crt"
+install -m 0444 "$emp_run/operators.json" "$emp_run/app-tls/operators.json"
+keytool -importcert -noprompt -alias emp-fixture -file "$emp_ca" -keystore "$emp_run/app-tls/trust.p12" \
+    -storetype PKCS12 -storepass changeit >/dev/null 2>&1
+chmod 0444 "$emp_run/app-tls/trust.p12"
+mkdir -m 0755 "$emp_run/container-secrets"
+printf '%s' "$EMP_DB_PASSWORD" >"$emp_run/container-secrets/EMP_DB_PASSWORD"
+printf '%s' "$EMP_KEY_PEPPER" >"$emp_run/container-secrets/EMP_KEY_PEPPER"
+chmod 0444 "$emp_run/container-secrets/"*
+
+docker network create "$emp_name" >/dev/null
+start_mysql "$emp_name-db" database
+wait_mysql "$emp_name-db"
+emp_db_query='sslMode=VERIFY_IDENTITY&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true'
+emp_db_url="jdbc:mysql://database:3306/emp?$emp_db_query"
+emp_host_trust="-Djavax.net.ssl.trustStore=$emp_run/app-tls/trust.p12 -Djavax.net.ssl.trustStorePassword=changeit"
+
+if [[ -n "${EMP_UPGRADE_REF:-}" ]]; then
+    mkdir "$emp_run/baseline"
+    git archive "$EMP_UPGRADE_REF" backend | tar -x -C "$emp_run/baseline"
+    mvn -q -B -ntp -f "$emp_run/baseline/backend/pom.xml" -Dmaven.test.skip=true package
+    emp_db_port="$(docker port "$emp_name-db" 3306 | awk -F: 'NR==1 {print $NF}')"
+    emp_port="$(free_port)"
+    emp_host_url="http://127.0.0.1:$emp_port"
+    export EMP_DB_URL="jdbc:mysql://127.0.0.1:$emp_db_port/emp?$emp_db_query" EMP_DB_USER=emp
+    export EMP_DB_PASSWORD EMP_KEY_PEPPER EMP_BOOTSTRAP_FILE="$emp_run/operators.json" EMP_DEMO=true EMP_PORT="$emp_port"
+    JAVA_TOOL_OPTIONS="$emp_host_trust" java -jar "$emp_run/baseline/backend/target/enterprise-mcp.jar" \
+        >"$emp_run/baseline.log" 2>&1 &
+    emp_host_pid=$!
+    wait_http "$emp_host_url/readyz" 200
+    python3 scripts/release-smoke.py seed "$emp_host_url" "$emp_run" --demo
+    python3 scripts/release-smoke.py check "$emp_host_url" "$emp_run" --demo
+    stop_host
+    JAVA_TOOL_OPTIONS="$emp_host_trust" java -jar backend/target/enterprise-mcp.jar >"$emp_run/migrated.log" 2>&1 &
+    emp_host_pid=$!
+    wait_http "$emp_host_url/readyz" 200
+    python3 scripts/release-smoke.py check "$emp_host_url" "$emp_run" --demo
+    stop_host
+    printf 'Verified upgrade from %s with the original publication and REST binding.\n' "$EMP_UPGRADE_REF"
+fi
+
+docker build -q -t "$emp_image" .
+emp_port="$(free_port)"
+emp_https="https://localhost:$emp_port"
+export EMP_IMAGE="$emp_image" EMP_PUBLIC_ORIGIN="$emp_https" EMP_NETWORK="$emp_name"
+export EMP_DB_USER=emp EMP_CONFIG_DIR="$emp_run/app-tls" EMP_SECRETS_DIR="$emp_run/container-secrets"
+export EMP_BOOTSTRAP_FILE=/run/emp/operators.json EMP_CONNECTORS_FILE= EMP_OAUTH_CONFIG_FILE=
+export EMP_LISTEN_ADDRESS=127.0.0.1 EMP_ENABLE_WRITES=false EMP_MODERN_ENABLED=true EMP_MANAGEMENT_BIND=127.0.0.1
+export EMP_MCP_API_KEYS_ENABLED=true EMP_ADMIN_API_KEYS_ENABLED=true
+export EMP_JAVA_OPTIONS='-Djavax.net.ssl.trustStore=/run/emp/trust.p12 -Djavax.net.ssl.trustStorePassword=changeit'
+compose_up "$emp_name" "$emp_port" "$emp_db_url"
+wait_http "$emp_https/readyz" 200
+if [[ ! -f "$emp_run/release-smoke.json" ]]; then
+    python3 scripts/release-smoke.py seed "$emp_https" "$emp_run" --ca "$emp_ca"
+fi
+python3 scripts/release-smoke.py check "$emp_https" "$emp_run" --ca "$emp_ca" --modern
+curl --fail --silent --noproxy localhost --cacert "$emp_ca" -D "$emp_run/headers" "$emp_https/" -o "$emp_run/index.html"
+grep -qi '^Strict-Transport-Security:' "$emp_run/headers"
+grep -q '<div id="app">' "$emp_run/index.html"
+docker exec "$emp_name-publisher-1" curl --fail --silent --noproxy 127.0.0.1 http://127.0.0.1:9091/actuator/prometheus >"$emp_run/metrics"
+grep -q '^emp_mcp_actions_seconds_count' "$emp_run/metrics"
+test "$(docker inspect "$emp_name-publisher-1" --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}}')" = '10001:10001 true'
+printf 'Verified TLS, non-root read-only runtime, console assets and Prometheus metrics.\n'
+
+if [[ "${EMP_LOAD_SECONDS:-0}" != 0 ]]; then
+    emp_second_port="$(free_port)"
+    emp_second="https://localhost:$emp_second_port"
+    compose_up "$emp_name-dual" "$emp_second_port" "$emp_db_url"
+    wait_http "$emp_second/readyz" 200
+    python3 scripts/release-smoke.py load "$emp_https" "$emp_run" --ca "$emp_ca" --second "$emp_second" --seconds "$EMP_LOAD_SECONDS"
+fi
+
+docker stop "$emp_name-db" >/dev/null
+wait_http "$emp_https/readyz" 503
+python3 scripts/release-smoke.py outage "$emp_https" "$emp_run" --ca "$emp_ca"
+docker start "$emp_name-db" >/dev/null
+wait_mysql "$emp_name-db"
+wait_http "$emp_https/readyz" 200
+docker exec "$emp_name-db" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump --user=root --single-transaction --skip-lock-tables --no-tablespaces --set-gtid-purged=OFF "$MYSQL_DATABASE"' >"$emp_run/backup.sql"
+test -s "$emp_run/backup.sql"
+
+start_mysql "$emp_name-restored" restored-database
+wait_mysql "$emp_name-restored"
+docker exec -i "$emp_name-restored" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --user=root "$MYSQL_DATABASE"' <"$emp_run/backup.sql"
+emp_restore_port="$(free_port)"
+emp_restore="https://localhost:$emp_restore_port"
+EMP_PUBLIC_ORIGIN="$emp_restore" compose_up "$emp_name-restore" "$emp_restore_port" "jdbc:mysql://restored-database:3306/emp?$emp_db_query"
+wait_http "$emp_restore/readyz" 200
+python3 scripts/release-smoke.py check "$emp_restore" "$emp_run" --ca "$emp_ca" --modern
+printf 'Verified MySQL outage recovery and logical backup restoration into a separate database.\n'

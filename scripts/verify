@@ -25,7 +25,9 @@ mvn -B -ntp -f backend/pom.xml clean verify
 if [[ "${EMP_UI_TEST:-0}" == 1 ]]; then
     export EMP_PORT="$(free_port)"
     export EMP_E2E_URL="http://127.0.0.1:$EMP_PORT"
-    java -jar backend/target/enterprise-mcp.jar >"$emp_config_dir/app.log" 2>&1 &
+    EMP_MODERN_ENABLED=true EMP_ENABLE_WRITES=true \
+        EMP_WRITE_DATA_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+        java -jar backend/target/enterprise-mcp.jar >"$emp_config_dir/app.log" 2>&1 &
     emp_pid=$!
     for ((attempt=0; attempt<40; attempt++)); do
         if curl -fsS --noproxy 127.0.0.1 "$EMP_E2E_URL/readyz" >/dev/null 2>&1; then

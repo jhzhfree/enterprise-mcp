@@ -12,7 +12,7 @@ const error = ref('')
 const modalError = ref('')
 const loading = ref(true)
 const busy = ref(false)
-const mode = ref<'subject' | 'keys' | null>(null)
+const mode = ref<'subject' | 'keys' | 'identity' | null>(null)
 const form = ref({ slug: '', name: '' })
 const activeSubject = ref<Subject>()
 const keys = ref<KeyInfo[]>([])
@@ -21,6 +21,11 @@ const issued = ref<IssuedKey>()
 const pendingRevoke = ref<KeyInfo>()
 const days = ref(30)
 const copied = ref(false)
+const issuers = ref<string[]>([])
+const issuer = ref('')
+const externalSubject = ref('')
+const statusReason = ref('')
+const identityNotice = ref('')
 
 async function load(append = false) {
   error.value = ''
@@ -62,6 +67,43 @@ async function loadKeys(append = false) {
   const data = await props.api<Page<KeyInfo>>(credentialPath() + (append && nextKey.value ? '?after=' + nextKey.value : ''))
   keys.value = [...(append ? keys.value : []), ...data.items]
   nextKey.value = data.nextCursor
+}
+
+async function openIdentity(subject: Subject) {
+  activeSubject.value = subject
+  mode.value = 'identity'
+  issuer.value = ''
+  externalSubject.value = ''
+  statusReason.value = ''
+  identityNotice.value = ''
+  await keyAction(async () => {
+    issuers.value = await props.api<string[]>('/oauth/issuers')
+    issuer.value = issuers.value[0] ?? ''
+  })
+}
+
+async function changeIdentity(bind: boolean) {
+  if (!activeSubject.value || !issuer.value || !externalSubject.value) return
+  const slug = encodeURIComponent(activeSubject.value.slug)
+  await keyAction(async () => {
+    await props.api('/subjects/' + slug + '/external-identity', 'PUT',
+      { issuer: issuer.value, externalSubject: externalSubject.value, bind })
+    identityNotice.value = bind ? '已绑定外部身份。' : '外部身份已解除绑定。'
+    externalSubject.value = ''
+  })
+}
+
+async function toggleSubject() {
+  if (!activeSubject.value || !statusReason.value) return
+  const slug = encodeURIComponent(activeSubject.value.slug)
+  const enabled = !activeSubject.value.enabled
+  await keyAction(async () => {
+    activeSubject.value = await props.api<Subject>('/subjects/' + slug + '/status', 'PUT',
+      { enabled, reason: statusReason.value })
+    identityNotice.value = enabled ? 'Agent 已恢复。' : 'Agent 已停用。新的认证请求将被拒绝。'
+    statusReason.value = ''
+    await load()
+  })
 }
 
 async function openKeys(subject: Subject) {
@@ -136,12 +178,16 @@ onMounted(() => load())
     <div class="panel-heading"><h2>租户主体</h2></div>
     <p v-if="error" class="error panel-message" role="alert">{{ error }}</p>
     <div v-if="subjects.length" class="scroll-table">
-      <table><thead><tr><th>主体</th><th>角色</th><th>操作</th></tr></thead>
+      <table><thead><tr><th>主体</th><th>角色</th><th>状态</th><th>操作</th></tr></thead>
         <tbody><tr v-for="subject in subjects" :key="subject.slug">
           <td><div class="subject-cell"><span class="table-icon"><UserRound :size="18" /></span>
             <div><strong>{{ subject.name }}</strong><small class="block muted mono">{{ subject.slug }}</small></div></div></td>
           <td><span class="pill" data-state="DRAFT">{{ roleNames[subject.role] }}</span></td>
-          <td><button v-if="canWrite && subject.role === 'AGENT'" type="button" class="text-button" @click="openKeys(subject)"><KeyRound :size="15" /> 管理凭证</button><span v-else class="muted">—</span></td>
+          <td><span class="pill" :data-state="subject.enabled ? 'ACTIVE' : 'SUSPENDED'">{{ subject.enabled ? '启用' : '停用' }}</span></td>
+          <td><div v-if="canWrite && subject.role === 'AGENT'" class="row-actions">
+            <button type="button" class="text-button" @click="openKeys(subject)"><KeyRound :size="15" /> 管理凭证</button>
+            <button type="button" class="text-button" @click="openIdentity(subject)">管理身份</button>
+          </div><span v-else class="muted">—</span></td>
         </tr></tbody>
       </table>
     </div>
@@ -184,6 +230,24 @@ onMounted(() => load())
       <button v-if="pendingRevoke" type="button" class="secondary" :disabled="busy" @click="pendingRevoke = undefined">取消撤销</button>
       <button v-if="pendingRevoke" type="button" class="danger" :disabled="busy" @click="revoke">确认撤销</button>
       <button v-else type="button" class="secondary" :disabled="busy" @click="close">关闭</button>
+    </div>
+  </Modal>
+  <Modal v-if="mode === 'identity'" :title="`身份 · ${activeSubject?.name}`" @close="close">
+    <div class="form-stack">
+      <form class="form-stack" @submit.prevent="toggleSubject">
+        <label>状态变更理由<input v-model.trim="statusReason" maxlength="400" required /></label>
+        <button class="secondary fit" :disabled="busy || !statusReason">{{ activeSubject?.enabled ? '停用 Agent' : '恢复 Agent' }}</button>
+      </form>
+      <form v-if="issuers.length" class="form-stack" @submit.prevent="changeIdentity(true)">
+        <label>企业签发方<select v-model="issuer" required><option v-for="value in issuers" :key="value">{{ value }}</option></select></label>
+        <label>外部主体 (sub)<input v-model.trim="externalSubject" maxlength="255" required /></label>
+        <div class="form-actions">
+          <button type="button" class="secondary" :disabled="busy || !externalSubject" @click="changeIdentity(false)">解除绑定</button>
+          <button class="primary" :disabled="busy || !externalSubject">绑定身份</button>
+        </div>
+      </form>
+      <p v-if="identityNotice" class="success" role="status">{{ identityNotice }}</p>
+      <p v-if="modalError" class="error" role="alert">{{ modalError }}</p>
     </div>
   </Modal>
 </template>

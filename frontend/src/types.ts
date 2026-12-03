@@ -111,6 +111,8 @@ export interface Operation {
   title: string
   queryArguments: string[]
   outputFields: string[]
+  approvalRequired: boolean
+  bodyArguments: string[]
 }
 
 export interface Scope {
@@ -119,6 +121,7 @@ export interface Scope {
   discover: boolean
   use: boolean
   allowedAssets: string[]
+  submitWrite?: boolean | null
 }
 
 export interface Access {
@@ -131,6 +134,42 @@ export interface Subject {
   slug: string
   name: string
   role: Role
+  enabled: boolean
+}
+
+export type WriteState = 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXECUTING' | 'SUCCEEDED' | 'UNKNOWN' | 'RECONCILED' | 'EXPIRED'
+export type ExternalOutcome = 'APPLIED' | 'NOT_APPLIED'
+
+export interface WriteRequest {
+  cursor: string
+  id: string
+  subject: string
+  tool: string
+  operation: string
+  releaseId: string
+  activationEpoch: number
+  policyEpoch: number
+  payloadHash: string
+  state: WriteState
+  reviewer: string | null
+  reviewNote: string | null
+  reconciledBy: string | null
+  reconciliation: ExternalOutcome | null
+  reconciliationNote: string | null
+  createdAt: string
+  expiresAt: string
+  updatedAt: string
+  startedAt: string | null
+}
+
+export interface WriteDetail {
+  request: WriteRequest
+  arguments: Record<string, unknown> | null
+}
+
+export interface Features {
+  modern: boolean
+  publicOrigin: string
 }
 
 export interface KeyInfo {

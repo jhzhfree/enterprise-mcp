@@ -1,5 +1,6 @@
 package io.enterprisemcp.runtime;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.enterprisemcp.config.JsonSupport;
 import io.enterprisemcp.domain.Models.Actor;
@@ -12,12 +13,13 @@ import java.util.Base64;
 final class IdentityAssertion {
     static final String HEADER = "X-EMP-Assertion";
 
-    record Claims(String tenant, String subject, String audience, String asset, long issuedAt, long expiresAt) {}
+    record Claims(String tenant, String subject, String audience, String asset, long issuedAt, long expiresAt,
+                  @JsonInclude(JsonInclude.Include.NON_NULL) String operationId) {}
 
-    static String sign(JsonSupport json, byte[] key, Actor actor, String operation, String asset) {
+    static String sign(JsonSupport json, byte[] key, Actor actor, String operation, String asset, String operationId) {
         long now = Instant.now().getEpochSecond();
         String payload = Credentials.base64(json.write(
-                new Claims(actor.tenant(), actor.subject(), operation, asset, now, now + 15))
+                new Claims(actor.tenant(), actor.subject(), operation, asset, now, now + 15, operationId))
                 .getBytes(StandardCharsets.UTF_8));
         return payload + "." + Credentials.base64(Credentials.hmac(key, "upstream:" + payload));
     }

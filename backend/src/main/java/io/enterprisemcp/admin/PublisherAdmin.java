@@ -6,6 +6,8 @@ import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.runtime.CapabilityContracts;
 import io.enterprisemcp.security.Credentials;
+import io.enterprisemcp.security.ExternalIdentities;
+import io.enterprisemcp.security.OAuthAuthorities;
 import io.enterprisemcp.store.PublisherStore;
 import java.time.Instant;
 import java.util.HashSet;
@@ -21,12 +23,17 @@ public class PublisherAdmin {
     private final CapabilityContracts contracts;
     private final JsonSupport json;
     private final Credentials credentials;
+    private final ExternalIdentities externalIdentities;
+    private final OAuthAuthorities authorities;
 
-    public PublisherAdmin(PublisherStore store, CapabilityContracts contracts, JsonSupport json, Credentials credentials) {
+    public PublisherAdmin(PublisherStore store, CapabilityContracts contracts, JsonSupport json, Credentials credentials,
+                          ExternalIdentities externalIdentities, OAuthAuthorities authorities) {
         this.store = store;
         this.contracts = contracts;
         this.json = json;
         this.credentials = credentials;
+        this.externalIdentities = externalIdentities;
+        this.authorities = authorities;
     }
 
     @Transactional
@@ -183,6 +190,34 @@ public class PublisherAdmin {
     }
 
     @Transactional
+    public Subject setAgentEnabled(RequestContext request, String slug, boolean enabled, String reason) {
+        request.actor().require(Role.AUTHOR);
+        Checks.text(reason, 400, "Reason");
+        String tenant = request.actor().tenant();
+        requireAgent(tenant, slug);
+        store.setAgentEnabled(tenant, slug, enabled);
+        log(request, null, null, enabled ? "AGENT_ENABLE" : "AGENT_SUSPEND", slug, "OK");
+        return store.subject(tenant, slug);
+    }
+
+    @Transactional
+    public void changeIdentity(RequestContext request, String slug, String issuer, String externalSubject, boolean bind) {
+        request.actor().require(Role.AUTHOR);
+        String tenant = request.actor().tenant();
+        requireAgent(tenant, slug);
+        if (bind) {
+            authorities.requireIssuer(tenant, issuer);
+            externalIdentities.bind(tenant, slug, issuer, externalSubject);
+        } else {
+            Checks.text(issuer, 512, "Issuer");
+            if (!externalIdentities.unbind(tenant, slug, issuer, externalSubject)) {
+                throw Problem.missing();
+            }
+        }
+        log(request, null, null, bind ? "IDENTITY_BIND" : "IDENTITY_UNBIND", slug, "OK");
+    }
+
+    @Transactional
     public IssuedKey issue(RequestContext request, String slug, int days) {
         request.actor().require(Role.AUTHOR);
         Checks.demand(days > 0 && days <= 90, "Key validity must be between 1 and 90 days.");
@@ -221,16 +256,19 @@ public class PublisherAdmin {
                 "Invalid access configuration.");
         Checks.demand(access.connect() || access.capabilities().isEmpty(), "Disabled access must have an empty capability list.");
         Set<CapabilityRef> allowed = new HashSet<>();
-        service.draft().capabilities().forEach(capability -> allowed.add(new CapabilityRef(capability.kind(), capability.key())));
+        Set<CapabilityRef> writeCapable = new HashSet<>();
+        collectCapabilities(tenant, service.draft().capabilities(), allowed, writeCapable);
         if (service.activeReleaseId() != null) {
-            store.frozen(tenant, slug, service.activeReleaseId()).manifest().draft().capabilities()
-                    .forEach(capability -> allowed.add(new CapabilityRef(capability.kind(), capability.key())));
+            collectCapabilities(tenant, store.frozen(tenant, slug, service.activeReleaseId()).manifest().draft().capabilities(),
+                    allowed, writeCapable);
         }
         Set<CapabilityRef> seen = new HashSet<>();
         for (Scope scope : access.capabilities()) {
             Checks.demand(scope != null && allowed.contains(scope.ref()) && seen.add(scope.ref())
                     && (scope.discover() || scope.use()) && scope.allowedAssets() != null && scope.allowedAssets().size() <= 100
                     && scope.allowedAssets().stream().allMatch(Checks::asset), "Invalid capability grant.");
+            Checks.demand(!scope.maySubmitWrite() || (scope.use() && writeCapable.contains(scope.ref())),
+                    "Write submission requires a registered write tool and invocation access.");
             boolean assetBound = scope.kind() == Kind.TOOL || scope.kind() == Kind.TEMPLATE;
             Checks.demand(assetBound ? !scope.allowedAssets().isEmpty() : scope.allowedAssets().isEmpty(),
                     "Tools and resource templates need an explicit asset allowlist.");
@@ -238,6 +276,17 @@ public class PublisherAdmin {
         store.replaceAccess(tenant, slug, subject, access);
         log(request, slug, service.activeReleaseId(), "GRANT_REPLACE", subject, access.connect() ? "OK" : "REVOKED");
         return AccessView.at(access, service.policyEpoch() + 1);
+    }
+
+    private void collectCapabilities(String tenant, List<Capability> capabilities, Set<CapabilityRef> allowed,
+                                     Set<CapabilityRef> writeCapable) {
+        for (Capability capability : capabilities) {
+            var ref = new CapabilityRef(capability.kind(), capability.key());
+            allowed.add(ref);
+            if (contracts.writes(tenant, capability)) {
+                writeCapable.add(ref);
+            }
+        }
     }
 
     private void requireAgent(String tenant, String slug) {

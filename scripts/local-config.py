@@ -42,6 +42,10 @@ def main():
             f"{name}={secrets.token_urlsafe(32)}"
             for name in ("EMP_DB_PASSWORD", "EMP_DB_ROOT_PASSWORD", "EMP_KEY_PEPPER")
         ) + "\n")
+    if os.environ.get("EMP_ENABLE_WRITES") == "true":
+        write_key = directory / "write-data.key"
+        if not write_key.exists():
+            write_new(write_key, secrets.token_urlsafe(32) + "\n")
     if not identity.exists():
         expiry = (datetime.now(timezone.utc) + timedelta(days=365)).isoformat()
         seeds = [

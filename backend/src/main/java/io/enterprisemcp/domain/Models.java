@@ -25,7 +25,7 @@ public final class Models {
     }
 
     public record RequestContext(Actor actor, String requestId) {}
-    public record Subject(String slug, String name, Role role) {}
+    public record Subject(String slug, String name, Role role, boolean enabled) {}
     public record KeyInfo(String id, String subject, Instant expiresAt, Instant revokedAt) {}
     public record IssuedKey(String id, String secret, Instant expiresAt) {}
 
@@ -97,7 +97,8 @@ public final class Models {
     public record FrozenRelease(Release release, Manifest manifest) {}
 
     public record CapabilityRef(Kind kind, String key) {}
-    public record Scope(Kind kind, String key, boolean discover, boolean use, Set<String> allowedAssets) {
+    public record Scope(Kind kind, String key, boolean discover, boolean use, Set<String> allowedAssets, Boolean submitWrite) {
+        public boolean maySubmitWrite() { return Boolean.TRUE.equals(submitWrite); }
         public CapabilityRef ref() {
             return new CapabilityRef(kind, key);
         }

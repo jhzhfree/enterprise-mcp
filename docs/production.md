@@ -1,0 +1,67 @@
+# V1.0 生产部署
+
+## 获取与验证
+
+下载与目标架构匹配的 GitHub Release 文件，并在同一目录验证 SHA-256。Linux 容器归档可由 Docker 直接加载。
+
+```sh
+sha256sum --check SHA256SUMS
+docker load -i enterprise-mcp-image-linux-amd64-1.0.0.tar.gz
+tar -xzf enterprise-mcp-deployment-1.0.0.tar.gz
+cp deploy/publisher.env.example publisher.env
+```
+
+`BUILD-METADATA` 记录构建版本、Git 提交和镜像标识。资源假定已有 MySQL 8.4、受信任的证书和目标私有网络。镜像以 UID/GID `10001:10001` 运行。部署时给该用户对配置与密钥文件的最小读权限，目录以只读方式挂载。
+
+## 配置并启动
+
+1. 在 `publisher.env` 填入实际公开 HTTPS Origin、MySQL 主库 URL、容器网络和挂载目录。MySQL 使用 `sslMode=VERIFY_IDENTITY`，JDBC 连接时区为 UTC。用可信 CA 配置 JVM 信任。数据库账户及密钥通过环境注入或 `/run/secrets` 文件提供。
+2. 将 PEM 证书和私钥放在配置目录的 `tls.crt` 与 `tls.key`。证书匹配 `EMP_PUBLIC_ORIGIN` 的主机名。组织 CA 可用 `EMP_JAVA_OPTIONS` 指向挂载的公共 CA 信任库。
+3. 在秘密目录创建 `EMP_DB_PASSWORD` 与 `EMP_KEY_PEPPER` 文件。Pepper 为 base64url 编码的 32 字节随机值，各运行实例使用相同值。启用写入时同时提供独立的 `EMP_WRITE_DATA_KEY`，并纳入备份与灾备恢复。
+4. 创建租户并预置管理身份。连接器和 OAuth 配置采用挂载后容器内路径。空值表示相应功能未启用。API Key 通道通过 `EMP_ADMIN_API_KEYS_ENABLED`、`EMP_MCP_API_KEYS_ENABLED` 显式开启。生产默认使用企业身份，启用 API Key 时应限定网络和凭证签发权限。
+5. 启动后检查主 HTTPS 端口的 `/livez`、`/readyz`，再使用管理身份验证 `/api/admin/v1/session`，使用获授权的 Agent 验证目标 MCP 服务。管理端口默认仅在容器 loopback 监听，提供 `/actuator/prometheus`。如接入集群采集器，通过私有网络绑定和访问控制开放采集。
+
+```sh
+docker compose --env-file publisher.env -f deploy/compose.yaml up -d
+```
+
+生产预检拒绝关闭 TLS、未开启证书主机名验证的 JDBC 连接、在 JDBC URL 中携带凭证、重叠的管理端口和已启用的演示模块。对外发布者负责入口 ACL、域名、并发限额以及企业证书的签发和轮换。
+
+## 企业身份提供方
+
+`EMP_OAUTH_CONFIG_FILE` 指向仅由部署者维护的 JSON 目录。每个发行方绑定一个租户；令牌必须来自允许的 `clientIds`。
+
+```json
+[
+  {
+    "tenant": "acme",
+    "issuer": "https://idp.example.com/realms/acme",
+    "jwksUri": "https://idp.example.com/realms/acme/protocol/openid-connect/certs",
+    "clientIds": ["emp-console", "emp-agent"],
+    "maxTokenSeconds": 900,
+    "requireDpop": false
+  }
+]
+```
+
+`jwksFile` 绝对路径是 `jwksUri` 的替代来源，提供公共 JWKS。IdP 需签发符合 RFC 9068 的 RS256 `at+jwt`。部署在授权服务器一侧配置受众，将管理令牌指向 `<origin>/api/admin/v1`、scope 设为 `emp:admin`。为每个 MCP 端点配置完整的 HTTPS 受众与 `mcp:access` scope。管理与运行面的主体角色分别验证。
+
+对于管理身份，初始化文件的 operator 可设置 `externalIssuer` 与 `externalSubject`，也可绑定初始化 API Key。管理角色仍由受控文件中的 `AUTHOR`、`REVIEWER`、`AUDITOR` 决定。Agent 绑定在控制台 **主体与凭证 → 管理身份** 或管理 API 中完成。停用阻止该主体的新认证，恢复会重新启用未过期且仍绑定的凭证。
+
+DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方所有客户端都需要使用 DPoP。控制台表单支持外部管理 Bearer 或启用的管理 API Key。需要 DPoP 的管理调用使用能够按 HTTP 请求签名的客户端。将浏览器管理与强制 DPoP Agent 配置在不同的信任发行方时，可视部署需要登记到同一租户。
+
+## 受控业务写入
+
+基线连接器的路径、固定目标和结果投影规则见本地设计文档。开启 `EMP_ENABLE_WRITES=true` 前，应对受信后端验证独立数据授权、可信签名和可查询的幂等执行记录。为写入定义增加 `"mode": "APPROVED_WRITE"` 与 `body` 显式映射。例如 `{"note":"note"}` 表示将已验证同名业务参数投影到请求体。路径参数仍为 `{asset}`，只允许指定过的固定 POST。所有写入 Tool 必须要求 `request_key`。
+
+平台发送 `Idempotency-Key` 并在签名断言中增加 `operationId`。业务接收方核对两者一致，对同一键加唯一约束并校验请求语义。审批与实际调用之间可能经历 MySQL 成功提交、业务已执行但响应丢失等情况。已经认领的请求由审核人与下游对账，发布回滚只切换快照。
+
+## 升级、备份与故障
+
+- 上线前在副本数据库验证 Flyway。应用运行期间始终连接主库进行权限和状态判断。按滚动计划升级全部应用实例，先构建备份并留出回退窗口。允许关闭自动 Flyway 后由部署流程预先迁移。
+- 对 MySQL 使用一致性备份，例如由 DBA 使用受控连接执行带 `--single-transaction --no-tablespaces --set-gtid-purged=OFF` 的逻辑导出，附带恢复策略和备份校验。恢复到专用数据库后核对权限、活动版本、审核及审计记录。
+- 灾备恢复先保持写入开关关闭。保留与数据对应的 workflow 加密密钥、Key pepper、连接器配置及可信根。结合外部系统记录复核审批、已经认领的请求及备份时点后的业务副作用，再按运营流程恢复写入。
+- 业务 HTTP 与指标端区分。监控请求成功数、数据源连接池、readiness、`emp_mcp_actions_seconds` 与下游失败码。指标标签只使用系统动作和结果码。审计与写入台账需按组织政策备份、限制访问与归档。
+- V1.0 的标准验收脚本使用隔离数据库和临时证书验证升级、故障拒绝与逻辑恢复。自定义 SLA 及具体外部系统上线由部署团队根据验收结果批准。`./scripts/verify-release` 可用于复测。
+
+[MCP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) · [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068) · [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449) · [连接器字段定义](deployment.md)

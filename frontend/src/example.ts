@@ -46,3 +46,26 @@ export function inventoryExample(): Capability[] {
       message: '请整理 ${asset_group} 的资产巡检报告，包含资产编号、磁盘使用率、异常和处置建议。' },
   ]
 }
+
+export function maintenanceExample(): Capability {
+  return {
+    kind: 'TOOL',
+    key: 'request_maintenance',
+    title: '提交维护工单',
+    description: '为已授权资产申请维护工单。首次提交生成待审核记录，审核通过后使用相同参数和 request_key 执行。',
+    operation: 'maintenance_request_create',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['asset_id', 'request_key', 'note'],
+      properties: {
+        asset_id: { type: 'string', maxLength: 64 },
+        request_key: { type: 'string', minLength: 36, maxLength: 36, description: '本次业务请求的稳定 UUID。' },
+        note: { type: 'string', minLength: 1, maxLength: 256 },
+      },
+    },
+    outputSchema: {
+      type: 'object', additionalProperties: false, required: ['asset_id', 'maintenance_id', 'status'],
+      properties: { asset_id: { type: 'string' }, maintenance_id: { type: 'string' }, status: { type: 'string' } },
+    },
+    sampleArguments: { asset_id: 'SERVER-001', request_key: '00000000-0000-0000-0000-000000000001', note: '安排巡检' },
+  }
+}

@@ -63,6 +63,7 @@ public class CapabilityContracts {
                     Checks.demand(templateUri(template.key()) && Checks.asset(template.sampleAsset()),
                             "A resource template needs a valid URI ending with /{asset_id} and a sample asset.");
                     Operation operation = catalog.find(tenant, template.operation());
+                    Checks.demand(!operation.definition().writes(), "Resource templates require a read-only operation.");
                     validateOutput(template.outputSchema(), operation);
                     fingerprints.put(template.operation(), operation.fingerprint());
                     templates.add(template);
@@ -88,6 +89,10 @@ public class CapabilityContracts {
         });
     }
 
+    public boolean writes(String tenant, Capability capability) {
+        return capability instanceof Tool tool && catalog.writes(tenant, tool.operation());
+    }
+
     public boolean operationAvailable(String tenant, Manifest manifest, Capability capability) {
         return switch (capability) {
             case Tool tool -> catalog.matches(tenant, tool.operation(), manifest.operationFingerprints().get(tool.operation()));
@@ -104,6 +109,10 @@ public class CapabilityContracts {
                         Operation operation = catalog.find(tenant, tool.operation());
                         JsonNode args = Contracts.normalize(tool.inputSchema(), tool.sampleArguments());
                         rest.target(operation, args);
+                        if (operation.definition().writes()) {
+                            Checks.demand(Checks.uuid(args.path("request_key").textValue()), "Write sample request_key must be a UUID.");
+                            rest.requestBody(operation, args);
+                        }
                         rest.project(operation, operation.definition().fixture(), tool.outputSchema(),
                                 args.path("asset_id").textValue());
                     }
@@ -134,6 +143,17 @@ public class CapabilityContracts {
                 "Tools require an explicit string asset_id.");
         Set<String> mapped = new HashSet<>(operation.definition().query().values());
         mapped.add("asset_id");
+        if (operation.definition().writes()) {
+            mapped.add("request_key");
+            mapped.addAll(operation.definition().body().values());
+            Checks.demand("string".equals(fields.path("request_key").path("type").textValue())
+                    && Contracts.required(tool.inputSchema(), "request_key") && !fields.path("request_key").has("default"),
+                    "Approved writes require an explicit string request_key.");
+            for (String argument : operation.definition().body().values()) {
+                Checks.demand(fields.has(argument) && Contracts.required(tool.inputSchema(), argument),
+                        "Approved writes require every configured body argument.");
+            }
+        }
         fields.fieldNames().forEachRemaining(field -> Checks.demand(mapped.contains(field),
                 "An input property is missing a registered request mapping."));
         Checks.demand(tool.sampleArguments() != null && tool.sampleArguments().isObject(), "Tool sample arguments are required.");
