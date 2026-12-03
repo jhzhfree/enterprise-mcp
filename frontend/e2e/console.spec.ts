@@ -23,6 +23,53 @@ async function switchOperator(page: Page, role: 'AUTHOR' | 'REVIEWER' | 'AUDITOR
   await login(page, role)
 }
 
+test('OpenAPI 预览选择后加入草稿，保存后通过模拟测试', async ({ page, request }) => {
+  const suffix = randomUUID().slice(0, 8)
+  const slug = 'ui-openapi-' + suffix
+  const title = 'OpenAPI 导入 ' + suffix
+  const headers = { authorization: 'Bearer ' + operator('AUTHOR') }
+  const servicePath = '/api/admin/v1/services/' + slug
+  const created = await request.post('/api/admin/v1/services', { headers, data: { slug, name: title } })
+  expect(created.status()).toBe(201)
+  const file = {
+    name: 'inventory.openapi.json', mimeType: 'application/json',
+    buffer: readFileSync(new URL('../../docs/examples/inventory.openapi.json', import.meta.url)),
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await login(page, 'AUTHOR')
+  await page.getByRole('button', { name: '打开 ' + title }).click()
+  await page.getByRole('button', { name: '能力草稿' }).click()
+  const dialog = page.getByRole('dialog', { name: '导入 OpenAPI' })
+
+  async function preview() {
+    await page.getByRole('button', { name: '导入 OpenAPI' }).click()
+    await dialog.getByLabel('OpenAPI 3.0 或 3.1 JSON 文件').setInputFiles(file)
+    await dialog.getByRole('button', { name: '预览操作' }).click()
+    await expect(dialog.getByText('GET /inventory/assets/{assetId}/disk')).toBeVisible()
+  }
+
+  await preview()
+  const select = dialog.getByRole('checkbox', { name: '选择 inventory_disk_read' })
+  const add = dialog.getByRole('button', { name: /加入草稿/ })
+  await expect(add).toBeDisabled()
+  await dialog.getByText('核对输入、输出和样例').click()
+  await expect(dialog.locator('pre')).toContainText('usage_percent')
+  await expect(dialog.locator('pre')).not.toContainText('internalTag')
+  await select.check()
+  await add.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByLabel('能力名称')).toHaveValue('inventory_disk_read')
+  expect((await (await request.get(servicePath, { headers })).json()).data.draftVersion).toBe(0)
+  await page.getByRole('button', { name: '保存草稿' }).click()
+  await page.getByRole('button', { name: '运行模拟测试' }).click()
+  await expect(page.getByText('测试通过', { exact: true })).toBeVisible()
+
+  await preview()
+  await expect(select).toBeDisabled()
+  await expect(dialog.getByText('当前草稿已有同名工具。')).toBeVisible()
+})
+
 test('开发者配置、审核人批准、Agent 调用、审计与凭证撤销', async ({ page, request }) => {
   const suffix = randomUUID().slice(0, 8)
   const slug = 'ui-inventory-' + suffix

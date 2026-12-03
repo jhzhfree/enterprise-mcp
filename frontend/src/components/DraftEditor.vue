@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Beaker, ChevronDown, ListPlus, Plus, Save, Trash2 } from '@lucide/vue'
+import { Beaker, ChevronDown, FileUp, ListPlus, Plus, Save, Trash2 } from '@lucide/vue'
 import { type Api, describeError } from '../api'
 import { blankCapability, inventoryExample, maintenanceExample } from '../example'
 import { kindNames, type Capability, type Draft, type Kind, type Operation, type Service, type TestReport } from '../types'
+import OpenApiImportDialog from './OpenApiImportDialog.vue'
 
 const props = defineProps<{
   api: Api; service: Service; operations: Operation[]; report: TestReport | null; canWrite: boolean
@@ -33,6 +34,8 @@ const initial = fingerprint()
 const dirty = computed(() => fingerprint() !== initial)
 const busy = ref('')
 const error = ref('')
+const importing = ref(false)
+const toolKeys = computed(() => rows.value.filter(row => row.cap.kind === 'TOOL').map(row => row.cap.key))
 
 function fingerprint() {
   return JSON.stringify({ name: name.value, description: description.value, instructions: instructions.value, rows: rows.value })
@@ -40,6 +43,11 @@ function fingerprint() {
 
 function add() {
   rows.value.push(editor(blankCapability(selectedKind.value, props.operations.find(op => !op.approvalRequired)?.key)))
+}
+
+function addImported(tools: Capability[]) {
+  rows.value.push(...tools.map(tool => ({ ...editor(tool), initiallyOpen: true })))
+  importing.value = false
 }
 
 function payload(): Draft {
@@ -113,6 +121,9 @@ async function test() {
       <div class="split-heading">
         <div><h2>能力配置</h2><p>{{ rows.length }} / 100 项</p></div>
         <div v-if="canWrite" class="toolbar">
+          <button type="button" class="secondary" :disabled="!!busy || rows.length >= 100" @click="importing = true">
+            <FileUp :size="16" /> 导入 OpenAPI
+          </button>
           <button v-if="canInsertExample" type="button" class="secondary" :disabled="!!busy"
             @click="rows = inventoryExample().map(editor)"><ListPlus :size="17" /> 插入巡检示例</button>
           <button v-if="canInsertMaintenance" type="button" class="secondary" :disabled="!!busy || rows.length >= 100"
@@ -163,4 +174,6 @@ async function test() {
       </details>
     </section>
   </form>
+  <OpenApiImportDialog v-if="importing" :api="api" :endpoint="path + '/openapi-preview'" :used-keys="toolKeys"
+    :remaining="100 - rows.length" @close="importing = false" @add="addImported" />
 </template>

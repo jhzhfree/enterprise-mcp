@@ -1,5 +1,5 @@
 FROM eclipse-temurin:21-jre-noble@sha256:4a673699672c04b06a19246c9e8e9ddfc2ef1bfc92a9a0848700703029a4f28b
-ARG APP_VERSION=1.0.1
+ARG APP_VERSION=1.1.0
 ARG APP_REVISION=local
 LABEL org.opencontainers.image.title="Enterprise MCP Publisher" \
       org.opencontainers.image.source="https://github.com/jhzhfree/enterprise-mcp" \

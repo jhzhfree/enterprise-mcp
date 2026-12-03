@@ -1,0 +1,50 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "模拟资产库存", "version": "1.0.0" },
+  "paths": {
+    "/inventory/assets/{assetId}/disk": {
+      "parameters": [{ "$ref": "#/components/parameters/AssetId" }],
+      "get": {
+        "operationId": "inventory_disk_read",
+        "summary": "磁盘使用率",
+        "description": "读取已授权模拟资产的磁盘使用率。",
+        "responses": {
+          "200": { "$ref": "#/components/responses/DiskResult" }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "AssetId": {
+        "name": "assetId", "in": "path", "required": true,
+        "schema": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "responses": {
+      "DiskResult": {
+        "description": "资产磁盘信息",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/InventoryDisk" } } }
+      }
+    },
+    "schemas": {
+      "InventoryDisk": {
+        "type": "object",
+        "required": ["assetId", "disk"],
+        "properties": {
+          "assetId": { "type": "string", "maxLength": 64 },
+          "disk": { "$ref": "#/components/schemas/DiskUsage" },
+          "internalTag": { "type": "string" }
+        }
+      },
+      "DiskUsage": {
+        "type": "object",
+        "required": ["mount", "usedPercent"],
+        "properties": {
+          "mount": { "type": "string" },
+          "usedPercent": { "type": "number", "minimum": 0, "maximum": 100 }
+        }
+      }
+    }
+  }
+}

@@ -1,9 +1,11 @@
 package io.enterprisemcp.admin;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.enterprisemcp.config.PublicEndpoints;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.OpenApiDrafts;
 import io.enterprisemcp.runtime.OperationCatalog;
 import io.enterprisemcp.security.RequestGuard;
 import io.enterprisemcp.security.OAuthAuthorities;
@@ -22,14 +24,16 @@ public class AdminController {
     private final OperationCatalog catalog;
     private final OAuthAuthorities authorities;
     private final PublicEndpoints endpoints;
+    private final OpenApiDrafts openApiDrafts;
 
     public AdminController(PublisherAdmin admin, PublisherStore store, OperationCatalog catalog, OAuthAuthorities authorities,
-                           PublicEndpoints endpoints) {
+                           PublicEndpoints endpoints, OpenApiDrafts openApiDrafts) {
         this.admin = admin;
         this.store = store;
         this.catalog = catalog;
         this.authorities = authorities;
         this.endpoints = endpoints;
+        this.openApiDrafts = openApiDrafts;
     }
 
     record Envelope(Object data, String requestId) {}
@@ -79,6 +83,14 @@ public class AdminController {
     @PutMapping("/services/{slug}/draft")
     Envelope draft(HttpServletRequest request, @PathVariable String slug, @RequestBody SaveDraft form) {
         return answer(request, admin.save(context(request), slug, form.expectedDraftVersion(), form.draft()));
+    }
+
+    @PostMapping(value = "/services/{slug}/openapi-preview", consumes = "application/json")
+    Envelope previewOpenApi(HttpServletRequest request, @PathVariable String slug, @RequestBody JsonNode document) {
+        Actor actor = actor(request);
+        actor.require(Role.AUTHOR);
+        store.pointer(actor.tenant(), slug);
+        return answer(request, openApiDrafts.preview(actor.tenant(), document));
     }
 
     @PostMapping("/services/{slug}/tests")

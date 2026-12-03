@@ -106,6 +106,12 @@ public class OperationCatalog {
         return operation;
     }
 
+    Definition readDefinition(String tenant, String key) {
+        Operation operation = operations.get(key);
+        return operation == null || !operation.definition().tenants().contains(tenant) || operation.definition().writes()
+                ? null : operation.definition();
+    }
+
     public boolean writes(String tenant, String key) {
         Operation operation = key == null ? null : operations.get(key);
         return operation != null && operation.definition().tenants().contains(tenant) && operation.definition().writes();

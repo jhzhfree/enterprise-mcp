@@ -1,4 +1,4 @@
-# V1.0 生产部署
+# 生产部署
 
 ## 获取与验证
 
@@ -6,8 +6,8 @@
 
 ```sh
 sha256sum --check SHA256SUMS
-docker load -i enterprise-mcp-image-linux-amd64-1.0.1.tar.gz
-tar -xzf enterprise-mcp-deployment-1.0.1.tar.gz
+docker load -i enterprise-mcp-image-linux-amd64-1.1.0.tar.gz
+tar -xzf enterprise-mcp-deployment-1.1.0.tar.gz
 cp deploy/publisher.env.example publisher.env
 ```
 

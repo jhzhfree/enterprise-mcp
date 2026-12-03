@@ -88,6 +88,70 @@ class PublisherFlowTest {
     }
 
     @Test
+    void previewsRegisteredOpenApiToolThenUsesTheUsualReleaseFlow() throws Exception {
+        String service = slug("import-preview");
+        String route = MANAGE + service;
+        data(author, "POST", "/services", Map.of("slug", service, "name", "OpenAPI inventory"), 201);
+        JsonNode document = inventoryOpenApi();
+        ((ObjectNode) document.path("paths")).putObject("/maintenance/requests").putObject("post")
+                .put("operationId", "maintenance_request_create").put("summary", "Maintenance request");
+        ((ObjectNode) document).putArray("servers").addObject().put("url", "https://fixture.example.invalid");
+
+        int beforePreview = demo.requestCount();
+        JsonNode preview = data(author, "POST", route + "/openapi-preview", document, 200);
+        assertThat(preview).hasSize(2);
+        assertThat(preview.get(1).path("tool").isNull()).isTrue();
+        JsonNode tool = preview.get(0).path("tool");
+        assertThat(tool.path("kind").textValue()).isEqualTo("TOOL");
+        assertThat(tool.path("operation").textValue()).isEqualTo(DemoInventory.OPERATION);
+        assertThat(tool.path("sampleArguments").path("asset_id").textValue()).isEqualTo(ASSET);
+        assertThat(tool.path("outputSchema").path("properties").propertyStream().map(Map.Entry::getKey))
+                .containsExactlyInAnyOrder("asset_id", "mount", "usage_percent");
+        assertThat(data(author, "GET", route, null, 200).path("draftVersion").intValue()).isZero();
+        assertThat(demo.requestCount()).isEqualTo(beforePreview);
+
+        save(author, service, 0, "", List.of(tool), 200);
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("TOOL", DemoInventory.OPERATION, ASSET)));
+        JsonNode result = call(port, "acme", service, agent.secret(), DemoInventory.OPERATION, Map.of("asset_id", ASSET));
+        assertThat(result.path("structuredContent")).isEqualTo(mapper.valueToTree(
+                Map.of("asset_id", ASSET, "mount", "/", "usage_percent", 68)));
+    }
+
+    @Test
+    void openApiPreviewChecksRoleTenantReferencesAndRouteBindings() throws Exception {
+        String service = slug("import-restricted");
+        data(author, "POST", "/services", Map.of("slug", service, "name", "OpenAPI restrictions"), 201);
+        String route = MANAGE + service + "/openapi-preview";
+        ObjectNode document = inventoryOpenApi();
+        request(port, reviewer, "POST", API + route, document, 403);
+        request(port, novaAuthor, "POST", API + route, document, 404);
+
+        ObjectNode schemas = (ObjectNode) document.path("components").path("schemas");
+        ObjectNode disk = schemas.putObject("DiskUsage");
+        disk.put("$ref", "https://fixture.example.invalid/disk.json");
+        request(port, author, "POST", API + route, document, 422);
+
+        disk.put("$ref", "#/components/schemas/DiskUsage");
+        JsonNode cyclic = data(author, "POST", route, document, 200).get(0);
+        assertThat(cyclic.path("tool").isNull()).isTrue();
+        assertThat(cyclic.path("issue").asText()).contains("cyclic");
+
+        ObjectNode paths = (ObjectNode) inventoryOpenApi().path("paths");
+        JsonNode item = paths.remove("/inventory/assets/{assetId}/disk");
+        paths.set("/inventory/assets/{assetId}/other", item);
+        document.set("paths", paths);
+        JsonNode mismatched = data(author, "POST", route, document, 200).get(0);
+        assertThat(mismatched.path("tool").isNull()).isTrue();
+        assertThat(mismatched.path("issue").asText()).contains("registered route");
+    }
+
+    private ObjectNode inventoryOpenApi() throws Exception {
+        return (ObjectNode) mapper.readTree(Path.of("..", "docs", "examples", "inventory.openapi.json").toFile());
+    }
+
+    @Test
     void sdkInitializesDiscoversAndUsesFourCapabilityKinds() throws Exception {
         String service = slug("inventory");
         setupDraft(author, service, "巡检指南 v1", sampleCapabilities(true));

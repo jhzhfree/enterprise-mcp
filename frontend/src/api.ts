@@ -14,7 +14,7 @@ export function apiWith(key: string): Api {
         Authorization: 'Bearer ' + key,
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
       cache: 'no-store',
       signal: AbortSignal.timeout(15000),
     })
