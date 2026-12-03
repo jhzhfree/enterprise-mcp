@@ -2,7 +2,7 @@
 
 企业 MCP 服务发布管理平台。开发者将预登记业务操作、静态资料和提示词配置成 MCP 服务，审核人批准冻结的候选版本，Agent 凭独立凭证和明确的数据范围访问活动版本。控制面、运行面和审计使用同一 MySQL 主库。
 
-**V1.1.0** 支持将已登记的只读 REST 操作从 OpenAPI 导入为工具草稿。平台支持 Legacy 2025-11-25 与 Modern 2026-07-28、企业 OAuth/DPoP、审批写入和版本回滚。[生产部署](docs/production.md)
+**V1.2.0** 支持审计组合查询、同请求追踪和 JSON 导出。平台还支持将已登记只读操作从 OpenAPI 导入草稿，通过 Legacy 2025-11-25 或 Modern 2026-07-28 供 Agent 调用，并提供 OAuth/DPoP、审批写入与版本回滚。[生产部署](docs/production.md)
 
 ## 从零启动
 
@@ -41,6 +41,8 @@ unset EMP_AGENT_KEY
 若要在本机启用 Modern 端点和维护工单样例，使用 `EMP_MODERN_ENABLED=true EMP_ENABLE_WRITES=true ./scripts/dev`。通过 **能力草稿 → 加入维护工单示例** 配置工具，向 Agent 单独授予申请写入权限。Agent 首次调用提交申请，审核人在 **业务审批** 查看并批准。Agent 用同一 `request_key` 和参数重新调用，由平台认领一次业务写入。
 
 在 **能力草稿 → 导入 OpenAPI** 上传模拟库存契约，预览匹配的工具和输出字段。选择条目加入草稿后，可沿用上述保存、测试和发布步骤。[库存契约](docs/examples/inventory.openapi.json) · [导入规则](docs/deployment.md#从-openapi-导入工具草稿)
+
+在 **审计日志** 中按主体、服务、动作、结果和 UTC 时间范围查询。打开事件可查看发布 ID、目标和请求 ID，并追踪同一请求的事件。**导出 JSON** 保存当前筛选匹配的证据。[审计使用说明](docs/deployment.md#检索和导出审计)
 
 ## 自动验证
 

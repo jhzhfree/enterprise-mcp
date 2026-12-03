@@ -1,6 +1,7 @@
 package io.enterprisemcp.admin;
 
 import io.enterprisemcp.config.JsonSupport;
+import io.enterprisemcp.domain.AuditFilter;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
@@ -19,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @org.springframework.stereotype.Service
 public class PublisherAdmin {
+    static final int AUDIT_EXPORT_LIMIT = 1_000;
     private final PublisherStore store;
     private final CapabilityContracts contracts;
     private final JsonSupport json;
@@ -276,6 +278,26 @@ public class PublisherAdmin {
         store.replaceAccess(tenant, slug, subject, access);
         log(request, slug, service.activeReleaseId(), "GRANT_REPLACE", subject, access.connect() ? "OK" : "REVOKED");
         return AccessView.at(access, service.policyEpoch() + 1);
+    }
+
+    public Page<AuditEvent> audit(RequestContext request, AuditFilter filter, long before, int limit) {
+        if (request.actor().role() == Role.AGENT) {
+            throw Problem.forbidden();
+        }
+        Checks.demand(before > 0, "Invalid audit cursor.");
+        Checks.demand(limit >= 1 && limit <= AUDIT_EXPORT_LIMIT, "Audit limit must be between 1 and 1000.");
+        filter.validate();
+        List<AuditEvent> rows = store.auditEvents(request.actor().tenant(), filter, before, limit + 1);
+        return rows.size() > limit ? new Page<>(rows.subList(0, limit), rows.get(limit - 1).id()) : new Page<>(rows, null);
+    }
+
+    @Transactional
+    public AuditExport exportAudit(RequestContext request, AuditFilter filter, long before, int limit) {
+        Page<AuditEvent> page = audit(request, filter, before, limit);
+        log(request, filter.service(), filter.releaseId(), "AUDIT_EXPORT", Integer.toString(page.items().size()),
+                page.nextCursor() == null ? "OK" : "PARTIAL");
+        return new AuditExport(1, request.actor().tenant(), request.actor().subject(), request.requestId(), Instant.now(),
+                filter, before == Long.MAX_VALUE ? null : Long.toString(before), page.items(), page.nextCursor());
     }
 
     private void collectCapabilities(String tenant, List<Capability> capabilities, Set<CapabilityRef> allowed,

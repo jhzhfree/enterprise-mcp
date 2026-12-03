@@ -74,6 +74,14 @@ docker compose --env-file .local/database.env stop database
 
 `assertionKeyEnv` 绑定同下游共享的 base64url 32 字节密钥，`credentialEnv` 可选并绑定独立服务凭证。请求的 `X-EMP-Assertion` 为 `base64url(JSON).base64url(HMAC-SHA256)`。签名输入为 ASCII/UTF-8 字符串 `upstream:` 加第一个段，JSON 字段为 `tenant,subject,audience,asset,issuedAt,expiresAt`。时间单位是 Unix 秒，有效期 15 秒，`audience` 是登记操作 key。下游须核对 MAC、时间、操作、资产与主体数据范围，使用专用密钥或网络信任识别平台。验证版断言仅用于只读操作；未来写入委托需要标准令牌交换、重放控制和幂等机制。平台访问 Key 不透传。
 
+## 检索和导出审计
+
+管理身份可组合使用服务、主体、动作、结果代码、目标、请求 ID、发布 ID 和时间范围筛选本租户事件。时间字段使用 UTC，包含开始时刻并排除结束时刻。打开事件详情，选择 **查询同一请求** 可跟踪该请求的授权和执行结果。
+
+**导出 JSON** 使用最近一次成功查询的筛选条件。每份文件最多包含 1,000 条事件，并记录租户、导出人、导出时间、筛选条件及导出请求 ID。还有更早的匹配事件时，控制台提供 **导出更早事件**。每次导出在审计日志中记录一条 `AUDIT_EXPORT`，目标字段记录导出的条数，`PARTIAL` 表示本次结果后还有下一页。
+
+API 使用 `GET /api/admin/v1/audit` 查询，使用 `GET /api/admin/v1/audit/export` 取得导出数据。续页传入上一页返回的 `nextCursor` 作为 `before`，复用原筛选条件。控制台下载文件对应导出响应的 `data` 字段。[管理 API 契约](openapi.yaml)
+
 ## 运维边界
 
 验证版在启动时执行 Flyway 迁移，业务授权查询依赖主库。迁移回滚和线上版本回滚是两个操作。前者需在升级前验证兼容性、备份和恢复，后者仅切换已有服务快照。部署多个实例时应使用同一配置目录及 pepper、主库和一致的可信时间源。操作目录中变更同一 key 可能导致旧实例仍持有原目录；涉及出站目标变更时先停用受影响服务，再统一部署和重审候选。

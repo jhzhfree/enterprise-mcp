@@ -2,6 +2,7 @@ package io.enterprisemcp.admin;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.enterprisemcp.config.PublicEndpoints;
+import io.enterprisemcp.domain.AuditFilter;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
@@ -223,14 +224,17 @@ public class AdminController {
     }
 
     @GetMapping("/audit")
-    Envelope audit(HttpServletRequest request, @RequestParam(required = false) String service,
+    Envelope audit(HttpServletRequest request, @ModelAttribute AuditFilter filter,
                    @RequestParam(defaultValue = "9223372036854775807") long before,
                    @RequestParam(defaultValue = "50") int limit) {
-        if (service != null) {
-            Checks.demand(Checks.slug(service), "Invalid service filter.");
-        }
-        Checks.demand(before > 0, "Invalid audit cursor.");
-        return answer(request, page(store.auditEvents(tenant(request), service, before, count(limit) + 1), limit, AuditEvent::id));
+        return answer(request, admin.audit(context(request), filter, before, count(limit)));
+    }
+
+    @GetMapping("/audit/export")
+    Envelope exportAudit(HttpServletRequest request, @ModelAttribute AuditFilter filter,
+                         @RequestParam(defaultValue = "9223372036854775807") long before,
+                         @RequestParam(defaultValue = "" + PublisherAdmin.AUDIT_EXPORT_LIMIT) int limit) {
+        return answer(request, admin.exportAudit(context(request), filter, before, limit));
     }
 
     private static <T> Page<T> page(List<T> rows, int limit, Function<T, String> key) {

@@ -2,6 +2,7 @@ package io.enterprisemcp.store;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.enterprisemcp.config.JsonSupport;
+import io.enterprisemcp.domain.AuditFilter;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
 import java.sql.ResultSet;
@@ -9,6 +10,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -272,14 +274,39 @@ public class PublisherStore {
                 action, target, result, durationMs);
     }
 
-    public List<AuditEvent> auditEvents(String tenant, String service, long before, int limit) {
-        return jdbc.query("""
-                SELECT * FROM emp_audit WHERE tenant=? AND id<? AND (? IS NULL OR service=?)
-                ORDER BY id DESC LIMIT ?
-                """, (rs, row) -> new AuditEvent(rs.getString("id"), rs.getString("subject"),
+    public List<AuditEvent> auditEvents(String tenant, AuditFilter filter, long before, int limit) {
+        var sql = new StringBuilder("""
+                SELECT id,subject,request_id,service,release_id,action,target,result,duration_ms,created_at
+                FROM emp_audit WHERE tenant=? AND id<?
+                """);
+        var arguments = new ArrayList<Object>(List.of(tenant, before));
+        auditCondition(sql, arguments, "service=?", filter.service());
+        auditCondition(sql, arguments, "subject=?", filter.subject());
+        auditCondition(sql, arguments, "action=?", filter.action());
+        auditCondition(sql, arguments, "result=?", filter.result());
+        auditCondition(sql, arguments, "target=?", filter.target());
+        auditCondition(sql, arguments, "request_id=?", filter.requestId());
+        auditCondition(sql, arguments, "release_id=?", filter.releaseId());
+        auditCondition(sql, arguments, "created_at>=?", auditBound(filter.from()));
+        auditCondition(sql, arguments, "created_at<?", auditBound(filter.to()));
+        sql.append(" ORDER BY id DESC LIMIT ?");
+        arguments.add(limit);
+        return jdbc.query(sql.toString(), (rs, row) -> new AuditEvent(rs.getString("id"), rs.getString("subject"),
                 rs.getString("request_id"), rs.getString("service"), rs.getString("release_id"),
                 rs.getString("action"), rs.getString("target"), rs.getString("result"),
-                rs.getLong("duration_ms"), time(rs, "created_at")), tenant, before, service, service, limit);
+                rs.getLong("duration_ms"), time(rs, "created_at")), arguments.toArray());
+    }
+
+    private static void auditCondition(StringBuilder sql, List<Object> arguments, String condition, Object value) {
+        if (value != null) {
+            sql.append(" AND ").append(condition);
+            arguments.add(value);
+        }
+    }
+
+    // Both bounds round upward for comparison with the stored microsecond timestamps.
+    private static LocalDateTime auditBound(Instant value) {
+        return value == null ? null : utc(value.plusNanos((1_000 - value.getNano() % 1_000) % 1_000));
     }
 
     private Service mapService(ResultSet rs, int row) throws SQLException {

@@ -117,5 +117,8 @@ public final class Models {
     public record AuditEvent(String id, String subject, String requestId, String service, String releaseId,
                              String action, String target, String result, long durationMs, Instant createdAt) {}
 
+    public record AuditExport(int schemaVersion, String tenant, String exportedBy, String requestId, Instant exportedAt,
+                              AuditFilter filters, String before, List<AuditEvent> items, String nextCursor) {}
+
     public record Page<T>(List<T> items, String nextCursor) {}
 }

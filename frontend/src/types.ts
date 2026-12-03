@@ -203,6 +203,16 @@ export interface Page<T> {
   nextCursor: string | null
 }
 
+export interface AuditExport extends Page<AuditEvent> {
+  schemaVersion: number
+  tenant: string
+  exportedBy: string
+  requestId: string
+  exportedAt: string
+  filters: Record<string, string | null>
+  before: string | null
+}
+
 export function timeLabel(instant: string) {
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' }).format(new Date(instant))
 }

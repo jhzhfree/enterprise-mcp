@@ -20,6 +20,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -70,6 +72,7 @@ class PublisherFlowTest {
     @Autowired ObjectMapper mapper;
     @Autowired DemoInventory demo;
     @Autowired ExternalIdentities identities;
+    @Autowired JdbcTemplate jdbc;
 
     String author;
     String reviewer;
@@ -149,6 +152,68 @@ class PublisherFlowTest {
 
     private ObjectNode inventoryOpenApi() throws Exception {
         return (ObjectNode) mapper.readTree(Path.of("..", "docs", "examples", "inventory.openapi.json").toFile());
+    }
+
+    @Test
+    void auditSearchAndExportUseTheSameTenantFiltersAndCursor() throws Exception {
+        String service = slug("audit-evidence");
+        String requestId = UUID.randomUUID().toString();
+        String releaseId = UUID.randomUUID().toString();
+        LocalDateTime start = LocalDateTime.parse("2026-01-01T10:00:00.123456");
+        fixtureAudit("acme", service, requestId, releaseId, "disk_usage", "STARTED", start);
+        fixtureAudit("acme", service, requestId, releaseId, "disk_usage", "OK", start.plusNanos(1_000));
+        fixtureAudit("acme", service, requestId, releaseId, "other_target", "DENIED", start.plusNanos(1_000));
+        fixtureAudit("nova", service, requestId, releaseId, "disk_usage", "DENIED", start.plusNanos(1_000));
+
+        String query = "?service=" + service + "&subject=author&action=MCP_CALL&target=disk_usage&requestId=" + requestId
+                + "&releaseId=" + releaseId + "&from=2026-01-01T10:00:00.123456Z";
+        JsonNode first = data(auditor, "GET", "/audit" + query + "&limit=1", null, 200);
+        assertThat(first.path("items")).hasSize(1);
+        String cursor = first.path("nextCursor").textValue();
+        assertThat(cursor).isEqualTo(first.at("/items/0/id").textValue());
+        assertThat(first.at("/items/0/result").textValue()).isEqualTo("OK");
+        JsonNode second = data(auditor, "GET", "/audit" + query + "&before=" + cursor, null, 200);
+        assertThat(second.path("items")).hasSize(1);
+        assertThat(second.at("/items/0/result").textValue()).isEqualTo("STARTED");
+        assertThat(second.path("nextCursor").isNull()).isTrue();
+        JsonNode exclusiveEnd = data(auditor, "GET", "/audit" + query + "&to=2026-01-01T10:00:00.123457Z", null, 200);
+        assertThat(exclusiveEnd.path("items")).hasSize(1);
+        assertThat(exclusiveEnd.at("/items/0/result").textValue()).isEqualTo("STARTED");
+        assertThat(data(auditor, "GET", "/audit?requestId=" + requestId + "&result=STARTED"
+                + "&from=2026-01-01T10:00:00.123456001Z", null, 200).path("items")).isEmpty();
+        assertThat(data(novaAuthor, "GET", "/audit?requestId=" + requestId, null, 200).at("/items/0/result").textValue())
+                .isEqualTo("DENIED");
+
+        JsonNode evidence = data(auditor, "GET", "/audit/export" + query + "&limit=1", null, 200);
+        assertThat(evidence.path("tenant").textValue()).isEqualTo("acme");
+        assertThat(evidence.path("exportedBy").textValue()).isEqualTo("auditor");
+        assertThat(evidence.path("schemaVersion").intValue()).isEqualTo(1);
+        assertThat(evidence.path("items")).isEqualTo(first.path("items"));
+        assertThat(evidence.path("nextCursor").textValue()).isEqualTo(cursor);
+        assertThat(evidence.at("/filters/target").textValue()).isEqualTo("disk_usage");
+        JsonNode exportEvent = data(auditor, "GET", "/audit?requestId=" + evidence.path("requestId").textValue(), null, 200)
+                .at("/items/0");
+        assertThat(exportEvent.path("action").textValue()).isEqualTo("AUDIT_EXPORT");
+        assertThat(exportEvent.path("target").textValue()).isEqualTo("1");
+        assertThat(exportEvent.path("result").textValue()).isEqualTo("PARTIAL");
+        JsonNode more = data(auditor, "GET", "/audit/export" + query + "&before=" + cursor, null, 200);
+        assertThat(more.path("before").textValue()).isEqualTo(cursor);
+        assertThat(more.path("items")).isEqualTo(second.path("items"));
+        assertThat(more.path("nextCursor").isNull()).isTrue();
+
+        request(port, auditor, "GET", API + "/audit?from=invalid", null, 400);
+        request(port, auditor, "GET", API + "/audit" + query + "&to=2026-01-01T10:00:00.000000Z", null, 422);
+        request(port, auditor, "GET", API + "/audit?limit=101", null, 422);
+        request(port, auditor, "GET", API + "/audit/export?limit=1001", null, 422);
+        request(port, agent(author).secret(), "GET", API + "/audit/export", null, 403);
+    }
+
+    private void fixtureAudit(String tenant, String service, String requestId, String releaseId, String target, String result,
+                              LocalDateTime createdAt) {
+        jdbc.update("""
+                INSERT INTO emp_audit(tenant, subject, service, request_id, release_id, action, target, result, created_at)
+                VALUES(?, 'author', ?, ?, ?, 'MCP_CALL', ?, ?, ?)
+                """, tenant, service, requestId, releaseId, target, result, createdAt);
     }
 
     @Test

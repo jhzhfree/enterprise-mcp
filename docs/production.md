@@ -6,8 +6,8 @@
 
 ```sh
 sha256sum --check SHA256SUMS
-docker load -i enterprise-mcp-image-linux-amd64-1.1.0.tar.gz
-tar -xzf enterprise-mcp-deployment-1.1.0.tar.gz
+docker load -i enterprise-mcp-image-linux-amd64-1.2.0.tar.gz
+tar -xzf enterprise-mcp-deployment-1.2.0.tar.gz
 cp deploy/publisher.env.example publisher.env
 ```
 
@@ -59,6 +59,7 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 ## 升级、备份与故障
 
 - 上线前在副本数据库验证 Flyway。应用运行期间始终连接主库进行权限和状态判断。按滚动计划升级全部应用实例，先构建备份并留出回退窗口。允许关闭自动 Flyway 后由部署流程预先迁移。
+- V1.2.0 的 Flyway V5 为审计表构建请求 ID 和时间索引。升级演练应按实际审计数据量记录索引构建时间和磁盘占用。
 - 对 MySQL 使用一致性备份，例如由 DBA 使用受控连接执行带 `--single-transaction --no-tablespaces --set-gtid-purged=OFF` 的逻辑导出，附带恢复策略和备份校验。恢复到专用数据库后核对权限、活动版本、审核及审计记录。
 - 灾备恢复先保持写入开关关闭。保留与数据对应的 workflow 加密密钥、Key pepper、连接器配置及可信根。结合外部系统记录复核审批、已经认领的请求及备份时点后的业务副作用，再按运营流程恢复写入。
 - 业务 HTTP 与指标端区分。监控请求成功数、数据源连接池、readiness、`emp_mcp_actions_seconds` 与下游失败码。指标标签只使用系统动作和结果码。审计与写入台账需按组织政策备份、限制访问与归档。
