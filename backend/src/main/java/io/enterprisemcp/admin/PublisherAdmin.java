@@ -1,0 +1,269 @@
+package io.enterprisemcp.admin;
+
+import io.enterprisemcp.config.JsonSupport;
+import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.Models.*;
+import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.CapabilityContracts;
+import io.enterprisemcp.security.Credentials;
+import io.enterprisemcp.store.PublisherStore;
+import java.time.Instant;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+@org.springframework.stereotype.Service
+public class PublisherAdmin {
+    private final PublisherStore store;
+    private final CapabilityContracts contracts;
+    private final JsonSupport json;
+    private final Credentials credentials;
+
+    public PublisherAdmin(PublisherStore store, CapabilityContracts contracts, JsonSupport json, Credentials credentials) {
+        this.store = store;
+        this.contracts = contracts;
+        this.json = json;
+        this.credentials = credentials;
+    }
+
+    @Transactional
+    public Service create(RequestContext request, String slug, String name, String description) {
+        request.actor().require(Role.AUTHOR);
+        Checks.demand(Checks.slug(slug), "Invalid service slug.");
+        String tenant = request.actor().tenant();
+        Manifest manifest = contracts.freeze(tenant, new Draft(name, description, "", List.of()));
+        store.insertService(tenant, slug, manifest.draft());
+        log(request, slug, null, "SERVICE_CREATE", slug, "OK");
+        return store.service(tenant, slug);
+    }
+
+    @Transactional
+    public Service save(RequestContext request, String slug, Long expectedVersion, Draft draft) {
+        request.actor().require(Role.AUTHOR);
+        Checks.demand(draft != null, "A draft is required.");
+        String tenant = request.actor().tenant();
+        var service = store.lockService(tenant, slug);
+        expect(expectedVersion, service.draftVersion(), "Draft");
+        Manifest manifest = contracts.freeze(tenant, draft);
+        store.updateDraft(tenant, slug, manifest.draft());
+        log(request, slug, null, "DRAFT_SAVE", json.hash(manifest), "OK");
+        return store.service(tenant, slug);
+    }
+
+    @Transactional
+    public TestReport test(RequestContext request, String slug, Long expectedVersion) {
+        request.actor().require(Role.AUTHOR);
+        String tenant = request.actor().tenant();
+        var service = store.lockService(tenant, slug);
+        expect(expectedVersion, service.draftVersion(), "Draft");
+        Manifest manifest = contracts.freeze(tenant, service.draft());
+        Checks.demand(!manifest.draft().capabilities().isEmpty(), "Add a capability before running fixture tests.");
+        List<TestCase> cases = contracts.verifyFixture(tenant, manifest.draft());
+        TestReport report = new TestReport(id(), service.draftVersion(), json.hash(manifest), cases,
+                cases.stream().allMatch(TestCase::passed), Instant.now());
+        store.insertReport(tenant, slug, report);
+        log(request, slug, null, "DRAFT_TEST", report.id(), report.passed() ? "OK" : "FAILED");
+        return store.report(tenant, slug, report.id());
+    }
+
+    @Transactional
+    public Release candidate(RequestContext request, String slug, String version, Long draftVersion,
+                             Long epoch, String reportId, String summary) {
+        request.actor().require(Role.AUTHOR);
+        Checks.demand(Checks.version(version), "Use a major.minor.patch release version.");
+        Checks.demand(Checks.uuid(reportId), "A fixture test report is required.");
+        Checks.text(summary, 400, "Change summary");
+        String tenant = request.actor().tenant();
+        var service = store.lockService(tenant, slug);
+        expect(draftVersion, service.draftVersion(), "Draft");
+        expect(epoch, service.activationEpoch(), "Activation");
+        Manifest manifest = contracts.freeze(tenant, service.draft());
+        String hash = json.hash(manifest);
+        TestReport report = store.report(tenant, slug, reportId);
+        if (!report.passed() || report.draftVersion() != service.draftVersion() || !hash.equals(report.manifestHash())) {
+            throw Problem.conflict("The current draft needs a matching passed fixture report.");
+        }
+        Release release = new Release(id(), version, hash, service.activationEpoch(), reportId, request.actor().subject(),
+                summary, ReviewState.CANDIDATE, null, null, Instant.now(), false);
+        store.insertRelease(tenant, slug, release, manifest);
+        log(request, slug, release.id(), "RELEASE_FREEZE", hash, "OK");
+        return store.frozen(tenant, slug, release.id()).release();
+    }
+
+    @Transactional
+    public Release review(RequestContext request, String slug, String id, String hash, boolean approve, String note) {
+        request.actor().require(Role.REVIEWER);
+        Checks.text(note, 400, "Review note");
+        String tenant = request.actor().tenant();
+        store.lockService(tenant, slug);
+        FrozenRelease frozen = store.frozen(tenant, slug, id);
+        Release release = frozen.release();
+        requireHash(hash, release);
+        if (release.state() != ReviewState.CANDIDATE) {
+            throw Problem.conflict("This candidate has already been reviewed.");
+        }
+        if (release.author().equals(request.actor().subject())) {
+            throw Problem.forbidden();
+        }
+        if (approve) {
+            contracts.requireCurrentOperations(tenant, frozen.manifest());
+        }
+        ReviewState state = approve ? ReviewState.APPROVED : ReviewState.REJECTED;
+        store.review(tenant, slug, id, state, request.actor().subject(), note);
+        log(request, slug, id, "RELEASE_REVIEW", release.manifestHash(), state.name());
+        return store.frozen(tenant, slug, id).release();
+    }
+
+    @Transactional
+    public Service activate(RequestContext request, String slug, String id, String hash,
+                                                          Long expectedEpoch) {
+        request.actor().require(Role.AUTHOR);
+        String tenant = request.actor().tenant();
+        var service = store.lockService(tenant, slug);
+        expect(expectedEpoch, service.activationEpoch(), "Activation");
+        FrozenRelease frozen = store.frozen(tenant, slug, id);
+        Release release = frozen.release();
+        requireHash(hash, release);
+        if (release.state() != ReviewState.APPROVED || release.baseEpoch() != service.activationEpoch()) {
+            throw Problem.conflict("An approved candidate from the current activation epoch is required.");
+        }
+        contracts.requireCurrentOperations(tenant, frozen.manifest());
+        store.activate(tenant, service, id, request.actor().subject(), "ACTIVATE", release.summary());
+        log(request, slug, id, "RELEASE_ACTIVATE", release.manifestHash(), "OK");
+        return store.service(tenant, slug);
+    }
+
+    @Transactional
+    public Service rollback(RequestContext request, String slug, String id, Long expectedEpoch,
+                                                          String reason) {
+        request.actor().require(Role.REVIEWER);
+        Checks.text(reason, 400, "Rollback reason");
+        String tenant = request.actor().tenant();
+        var service = store.lockService(tenant, slug);
+        expect(expectedEpoch, service.activationEpoch(), "Activation");
+        FrozenRelease frozen = store.frozen(tenant, slug, id);
+        if (!frozen.release().activatedBefore() || id.equals(service.activeReleaseId())) {
+            throw Problem.conflict("Choose a previously activated release other than the current one.");
+        }
+        contracts.requireCurrentOperations(tenant, frozen.manifest());
+        store.activate(tenant, service, id, request.actor().subject(), "ROLLBACK", reason);
+        log(request, slug, id, "RELEASE_ROLLBACK", frozen.release().manifestHash(), "OK");
+        return store.service(tenant, slug);
+    }
+
+    @Transactional
+    public Service setSuspended(RequestContext request, String slug, boolean suspend, String reason) {
+        request.actor().require(Role.REVIEWER);
+        Checks.text(reason, 400, "Reason");
+        String tenant = request.actor().tenant();
+        var service = store.lockService(tenant, slug);
+        if (service.suspended() == suspend) {
+            return service;
+        }
+        if (!suspend && service.activeReleaseId() != null) {
+            contracts.requireCurrentOperations(tenant, store.frozen(tenant, slug, service.activeReleaseId()).manifest());
+        }
+        store.setSuspended(tenant, slug, suspend);
+        log(request, slug, service.activeReleaseId(), suspend ? "SERVICE_SUSPEND" : "SERVICE_RESUME", slug, "OK");
+        return store.service(tenant, slug);
+    }
+
+    @Transactional
+    public Subject createAgent(RequestContext request, String slug, String name) {
+        request.actor().require(Role.AUTHOR);
+        Checks.demand(Checks.slug(slug), "Invalid Agent slug.");
+        Checks.text(name, 120, "Agent name");
+        String tenant = request.actor().tenant();
+        store.insertAgent(tenant, slug, name);
+        log(request, null, null, "AGENT_CREATE", slug, "OK");
+        return store.subject(tenant, slug);
+    }
+
+    @Transactional
+    public IssuedKey issue(RequestContext request, String slug, int days) {
+        request.actor().require(Role.AUTHOR);
+        Checks.demand(days > 0 && days <= 90, "Key validity must be between 1 and 90 days.");
+        String tenant = request.actor().tenant();
+        requireAgent(tenant, slug);
+        IssuedKey key = credentials.issue(tenant, slug, days);
+        log(request, null, null, "KEY_ISSUE", key.id(), "OK");
+        return key;
+    }
+
+    @Transactional
+    public void revoke(RequestContext request, String id) {
+        request.actor().require(Role.AUTHOR);
+        if (!store.revokeAgentKey(request.actor().tenant(), id)) {
+            throw Problem.missing();
+        }
+        log(request, null, null, "KEY_REVOKE", id, "OK");
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public AccessView access(RequestContext request, String slug, String subject) {
+        String tenant = request.actor().tenant();
+        var pointer = store.pointer(tenant, slug);
+        requireAgent(tenant, subject);
+        return AccessView.at(store.access(tenant, slug, subject), pointer.policyEpoch());
+    }
+
+    @Transactional
+    public AccessView replaceAccess(RequestContext request, String slug, String subject, Long expectedPolicyEpoch, Access access) {
+        request.actor().require(Role.AUTHOR);
+        String tenant = request.actor().tenant();
+        var service = store.lockService(tenant, slug);
+        requireAgent(tenant, subject);
+        expect(expectedPolicyEpoch, service.policyEpoch(), "Policy");
+        Checks.demand(access.capabilities() != null && access.capabilities().size() <= 100,
+                "Invalid access configuration.");
+        Checks.demand(access.connect() || access.capabilities().isEmpty(), "Disabled access must have an empty capability list.");
+        Set<CapabilityRef> allowed = new HashSet<>();
+        service.draft().capabilities().forEach(capability -> allowed.add(new CapabilityRef(capability.kind(), capability.key())));
+        if (service.activeReleaseId() != null) {
+            store.frozen(tenant, slug, service.activeReleaseId()).manifest().draft().capabilities()
+                    .forEach(capability -> allowed.add(new CapabilityRef(capability.kind(), capability.key())));
+        }
+        Set<CapabilityRef> seen = new HashSet<>();
+        for (Scope scope : access.capabilities()) {
+            Checks.demand(scope != null && allowed.contains(scope.ref()) && seen.add(scope.ref())
+                    && (scope.discover() || scope.use()) && scope.allowedAssets() != null && scope.allowedAssets().size() <= 100
+                    && scope.allowedAssets().stream().allMatch(Checks::asset), "Invalid capability grant.");
+            boolean assetBound = scope.kind() == Kind.TOOL || scope.kind() == Kind.TEMPLATE;
+            Checks.demand(assetBound ? !scope.allowedAssets().isEmpty() : scope.allowedAssets().isEmpty(),
+                    "Tools and resource templates need an explicit asset allowlist.");
+        }
+        store.replaceAccess(tenant, slug, subject, access);
+        log(request, slug, service.activeReleaseId(), "GRANT_REPLACE", subject, access.connect() ? "OK" : "REVOKED");
+        return AccessView.at(access, service.policyEpoch() + 1);
+    }
+
+    private void requireAgent(String tenant, String slug) {
+        if (store.subject(tenant, slug).role() != Role.AGENT) {
+            throw Problem.missing();
+        }
+    }
+
+    private void requireHash(String hash, Release release) {
+        if (!release.manifestHash().equals(hash)) {
+            throw Problem.conflict("The candidate manifest hash does not match.");
+        }
+    }
+
+    private void expect(Long expected, long actual, String name) {
+        Checks.demand(expected != null && expected >= 0, name + " version is required.");
+        if (expected != actual) {
+            throw Problem.conflict(name + " changed. Reload before retrying.");
+        }
+    }
+
+    private void log(RequestContext request, String service, String release, String action, String target, String result) {
+        store.audit(request, service, release, action, target, result, 0);
+    }
+
+    private static String id() {
+        return UUID.randomUUID().toString();
+    }
+}

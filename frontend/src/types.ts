@@ -1,0 +1,169 @@
+export type Role = 'AUTHOR' | 'REVIEWER' | 'AUDITOR' | 'AGENT'
+export type Kind = 'TOOL' | 'RESOURCE' | 'TEMPLATE' | 'PROMPT'
+export type Status = 'ACTIVE' | 'DRAFT' | 'SUSPENDED'
+
+export const roleNames: Record<Role, string> = {
+  AUTHOR: '配置开发者',
+  REVIEWER: '发布审核人',
+  AUDITOR: '安全审计员',
+  AGENT: 'Agent',
+}
+
+export const kindNames: Record<Kind, string> = {
+  TOOL: '工具',
+  RESOURCE: '静态资源',
+  TEMPLATE: '资源模板',
+  PROMPT: '提示词',
+}
+
+export const statusNames: Record<Status, string> = { ACTIVE: '已上线', DRAFT: '草稿', SUSPENDED: '已停用' }
+
+export interface Actor {
+  tenant: string
+  subject: string
+  displayName: string
+  role: Role
+}
+
+export interface Capability {
+  kind: Kind
+  key: string
+  title: string
+  description: string | null
+  operation?: string
+  inputSchema?: Record<string, unknown>
+  outputSchema?: Record<string, unknown>
+  sampleArguments?: Record<string, unknown>
+  sampleAsset?: string
+  text?: string
+  message?: string
+  arguments?: { name: string; description: string; required: boolean }[]
+}
+
+export interface Draft {
+  name: string
+  description: string
+  instructions: string
+  capabilities: Capability[]
+}
+
+export interface Service {
+  slug: string
+  draft: Draft
+  draftVersion: number
+  status: Status
+  activeReleaseId: string | null
+  activeVersion: string | null
+  activationEpoch: number
+  policyEpoch: number
+  suspended: boolean
+  updatedAt: string
+}
+
+export interface ServiceSummary {
+  slug: string
+  name: string
+  description: string
+  status: Status
+  activeVersion: string | null
+  capabilityCount: number
+  updatedAt: string
+}
+
+export interface TestCase {
+  kind: Kind
+  key: string
+  passed: boolean
+  code: string
+}
+
+export interface TestReport {
+  id: string
+  draftVersion: number
+  manifestHash: string
+  cases: TestCase[]
+  passed: boolean
+  createdAt: string
+}
+
+export interface Release {
+  id: string
+  version: string
+  manifestHash: string
+  baseEpoch: number
+  reportId: string
+  state: 'CANDIDATE' | 'APPROVED' | 'REJECTED'
+  author: string
+  reviewer: string | null
+  reviewNote: string | null
+  summary: string
+  createdAt: string
+  activatedBefore: boolean
+}
+
+export interface FrozenRelease {
+  release: Release
+  manifest: { draft: Draft; operationFingerprints: Record<string, string> }
+}
+
+export interface Operation {
+  key: string
+  title: string
+  queryArguments: string[]
+  outputFields: string[]
+}
+
+export interface Scope {
+  kind: Kind
+  key: string
+  discover: boolean
+  use: boolean
+  allowedAssets: string[]
+}
+
+export interface Access {
+  policyEpoch: number
+  connect: boolean
+  capabilities: Scope[]
+}
+
+export interface Subject {
+  slug: string
+  name: string
+  role: Role
+}
+
+export interface KeyInfo {
+  id: string
+  subject: string
+  expiresAt: string
+  revokedAt: string | null
+}
+
+export interface IssuedKey {
+  id: string
+  secret: string
+  expiresAt: string
+}
+
+export interface AuditEvent {
+  id: string
+  subject: string
+  requestId: string
+  service: string | null
+  releaseId: string | null
+  action: string
+  target: string
+  result: string
+  durationMs: number
+  createdAt: string
+}
+
+export interface Page<T> {
+  items: T[]
+  nextCursor: string | null
+}
+
+export function timeLabel(instant: string) {
+  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' }).format(new Date(instant))
+}

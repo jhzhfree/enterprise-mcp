@@ -1,0 +1,34 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { Boxes, LockKeyhole } from '@lucide/vue'
+import { type Api, describeError } from '../api'
+import type { Operation } from '../types'
+
+const props = defineProps<{ api: Api }>()
+const operations = ref<Operation[]>([])
+const error = ref('')
+const loading = ref(true)
+onMounted(async () => {
+  try {
+    operations.value = await props.api<Operation[]>('/operations')
+  } catch (failure) {
+    error.value = describeError(failure)
+  } finally {
+    loading.value = false
+  }
+})
+</script>
+
+<template>
+  <div class="page-heading"><div><h1>后端操作</h1><p>当前租户可以绑定的预登记只读操作。</p></div></div>
+  <p v-if="error" class="error" role="alert">{{ error }}</p>
+  <div v-if="operations.length" class="operation-grid">
+    <article v-for="operation in operations" :key="operation.key" class="panel operation-card">
+      <div class="operation-heading"><div class="stat-icon"><Boxes :size="22" /></div><span class="pill" data-state="ACTIVE"><LockKeyhole :size="13" /> GET · 只读</span></div>
+      <h2>{{ operation.title }}</h2><code>{{ operation.key }}</code>
+      <dl><dt>输入字段</dt><dd class="chips"><code>asset_id</code><code v-for="arg in operation.queryArguments" :key="arg">{{ arg }}</code></dd>
+        <dt>结果白名单</dt><dd class="chips"><code v-for="field in operation.outputFields" :key="field">{{ field }}</code></dd></dl>
+    </article>
+  </div>
+  <section v-else class="panel empty"><Boxes :size="25" /><h3>{{ loading ? '正在加载…' : '无可用操作' }}</h3></section>
+</template>

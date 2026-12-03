@@ -1,0 +1,65 @@
+# 部署配置
+
+## 本地验证
+
+`scripts/dev` 只向 loopback 发布数据库和应用。它生成独立的数据库密码、API Key pepper 与两个模拟租户的管理 Key，保存在当前工作区的 `.local/`。Docker Compose 使用命名卷保存 MySQL 数据。关闭前台 Java 进程后可用同一脚本重新启动；要暂停数据库时执行以下命令。
+
+```bash
+export COMPOSE_PROJECT_NAME=enterprise-mcp-dev
+docker compose --env-file .local/database.env stop database
+```
+
+保留 `.local/database.env` 与 MySQL 卷配对使用。更换 pepper 会使现有凭证失效。真实管理 key 应由受控设施提供，测试管理身份和凭证仅限模拟数据。
+
+## 应用输入
+
+| 环境变量 | 含义 |
+|---|---|
+| `EMP_DB_URL` | 指向 MySQL 主库的 JDBC URL；在部署中设置 `sslMode=VERIFY_IDENTITY` 并配置连接时区为 UTC |
+| `EMP_DB_USER`、`EMP_DB_PASSWORD` | 本应用数据库凭证；通过部署环境注入 |
+| `EMP_KEY_PEPPER` | base64url 编码的 32 字节随机值，供凭证摘要和列表 cursor 签名使用 |
+| `EMP_BOOTSTRAP_FILE` | 可选 JSON 文件。格式为 `[{slug,name,operators:[{slug,name,role,secret,expiresAt}]}]`。只初始化租户与管理身份；同 ID 重启不覆盖存量策略或撤销时间 |
+| `EMP_CONNECTORS_FILE` | 可选 JSON 文件。仅由可信部署者维护，格式如下 |
+| `EMP_MCP_ORIGIN` | 唯一允许的浏览器 Origin。缺省拒绝带 Origin 的 MCP 请求 |
+| `EMP_BIND`、`EMP_PORT` | 应用监听地址与端口，默认 `127.0.0.1`、`3000` |
+| `EMP_DEMO` | 缺省 `false`。为 `true` 时启动 loopback 模拟库存并登记演示操作 |
+
+构建 JAR 使用 `npm --prefix frontend ci && npm --prefix frontend run build` 与 `mvn -f backend/pom.xml -Dmaven.test.skip=true clean package`。应用启动健康检查为 `/livez` 和 `/readyz`，后者包含数据库探测。发布到非本机前需由入口终止 TLS 或配置 Spring Boot TLS，通过资产访问策略限制到内部网络及受信客户端。须给管理路由和运行路由配置适合其访问范围的入口、并发及速率限制。演示脚本和凭证不得直接用于业务部署。
+
+## 可信后端操作示例
+
+```json
+[
+  {
+    "key": "inventory_disk_read",
+    "title": "资产磁盘查询",
+    "tenants": ["acme"],
+    "origin": "https://inventory.example.internal",
+    "pinnedIpv4": "10.42.0.12",
+    "allowPrivate": true,
+    "path": "/inventory/assets/{asset}/disk",
+    "query": {"includeTmpfs": "include_tmpfs"},
+    "output": {
+      "asset_id": "/assetId",
+      "mount": "/disk/mount",
+      "usage_percent": "/disk/usedPercent"
+    },
+    "assertionKeyEnv": "EMP_UPSTREAM_INVENTORY_ASSERTION",
+    "credentialEnv": "EMP_UPSTREAM_INVENTORY_TOKEN",
+    "timeoutMs": 1500,
+    "fixture": {"assetId":"SERVER-001","disk":{"mount":"/","usedPercent":68}}
+  }
+]
+```
+
+部署者用实际 HTTPS 域名、批准的目标地址及虚拟样例替换示例值。IPv4 地址由客户端固定使用，而 TLS 仍验证登记域名。客户端不依赖运行时 DNS 解析，内网地址还须显式开启 `allowPrivate` 并经基础设施出站 ACL 核准。拒绝 loopback、链路本地、组播等地址。使用本地测试时由内置模拟目录提供受控 loopback 操作。
+
+固定路径中恰有一个 `{asset}` 段，使用受限的 `asset_id` 替换。可选查询参数由可信目录映射；输出映射是逐字段 JSON Pointer，只允许标量结果。接口须返回 JSON 对象、与请求一致的资产编号及经授权的数据。变更登记定义会改变指纹，受影响的活动能力将停止发现和调用直至发布新版本。
+
+`assertionKeyEnv` 绑定同下游共享的 base64url 32 字节密钥，`credentialEnv` 可选并绑定独立服务凭证。请求的 `X-EMP-Assertion` 为 `base64url(JSON).base64url(HMAC-SHA256)`。签名输入为 ASCII/UTF-8 字符串 `upstream:` 加第一个段，JSON 字段为 `tenant,subject,audience,asset,issuedAt,expiresAt`。时间单位是 Unix 秒，有效期 15 秒，`audience` 是登记操作 key。下游须核对 MAC、时间、操作、资产与主体数据范围，使用专用密钥或网络信任识别平台。验证版断言仅用于只读操作；未来写入委托需要标准令牌交换、重放控制和幂等机制。平台访问 Key 不透传。
+
+## 运维边界
+
+验证版在启动时执行 Flyway 迁移，业务授权查询依赖主库。迁移回滚和线上版本回滚是两个操作。前者需在升级前验证兼容性、备份和恢复，后者仅切换已有服务快照。部署多个实例时应使用同一配置目录及 pepper、主库和一致的可信时间源。操作目录中变更同一 key 可能导致旧实例仍持有原目录；涉及出站目标变更时先停用受影响服务，再统一部署和重审候选。
+
+审计默认保留在 MySQL，生产前需配置备份、留存、划分读权限与容量告警。凭证泄露时立即撤销 Agent Key，再签发新 key。可使用 `REVIEWER` 应急停用服务，恢复前核对活动版本、目录和租户授权。

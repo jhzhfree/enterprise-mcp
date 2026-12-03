@@ -1,0 +1,184 @@
+package io.enterprisemcp.runtime;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.enterprisemcp.config.JsonSupport;
+import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.Models.Actor;
+import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.OperationCatalog.Operation;
+import jakarta.annotation.PreDestroy;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.UnknownHostException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.net.URIBuilder;
+import org.apache.hc.core5.util.Timeout;
+import org.springframework.stereotype.Component;
+
+@Component
+public class RestExecutor {
+    private static final int RESPONSE_BYTES = 128 * 1024;
+    private final ObjectMapper mapper;
+    private final JsonSupport json;
+    private final Map<String, CloseableHttpClient> clients = new ConcurrentHashMap<>();
+    private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+
+    public RestExecutor(ObjectMapper mapper, JsonSupport json) {
+        this.mapper = mapper;
+        this.json = json;
+    }
+
+    public URI target(Operation operation, JsonNode arguments) {
+        String asset = arguments.path("asset_id").asText(null);
+        if (!arguments.path("asset_id").isTextual() || !Checks.asset(asset)) {
+            throw Problem.input();
+        }
+        URIBuilder uri = new URIBuilder(operation.origin())
+                .setPath(operation.definition().path().replace("{asset}", asset));
+        operation.definition().query().forEach((parameter, argument) -> {
+            JsonNode value = arguments.get(argument);
+            if (value != null) {
+                if (!(value.isTextual() || value.isBoolean() || value.isNumber()) || value.asText().length() > 256) {
+                    throw Problem.input();
+                }
+                uri.addParameter(parameter, value.asText());
+            }
+        });
+        try {
+            return uri.build();
+        } catch (URISyntaxException e) {
+            throw Problem.input();
+        }
+    }
+
+    public JsonNode execute(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema) {
+        HttpGet request = new HttpGet(target(operation, arguments));
+        request.setHeader("Accept", "application/json");
+        request.setHeader(IdentityAssertion.HEADER, IdentityAssertion.sign(json, operation.assertionKey(), actor,
+                operation.definition().key(), arguments.get("asset_id").textValue()));
+        if (operation.serviceCredential() != null) {
+            request.setHeader("Authorization", "Bearer " + operation.serviceCredential());
+        }
+        var client = clients.computeIfAbsent(operation.definition().key(), key -> createClient(operation));
+        var pending = workers.submit(() -> client.execute(request, response -> {
+            int status = response.getCode();
+            if (status == 403 || status == 404) {
+                throw new Problem(404, "ASSET_UNAVAILABLE", "The requested asset is unavailable.");
+            }
+            if (status != 200 || response.getEntity() == null) {
+                throw upstream("UPSTREAM_UNAVAILABLE");
+            }
+            try (var input = response.getEntity().getContent()) {
+                byte[] body = input.readNBytes(RESPONSE_BYTES + 1);
+                if (body.length > RESPONSE_BYTES) {
+                    request.cancel();
+                    throw upstream("INVALID_UPSTREAM_RESULT");
+                }
+                return project(operation, mapper.readTree(body), outputSchema, arguments.get("asset_id").textValue());
+            }
+        }));
+        try {
+            return pending.get(operation.definition().timeoutMs(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            request.cancel();
+            pending.cancel(true);
+            throw upstream("UPSTREAM_TIMEOUT");
+        } catch (InterruptedException e) {
+            request.cancel();
+            pending.cancel(true);
+            Thread.currentThread().interrupt();
+            throw upstream("UPSTREAM_UNAVAILABLE");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Problem problem) {
+                throw problem;
+            }
+            throw upstream("UPSTREAM_UNAVAILABLE");
+        }
+    }
+
+    public JsonNode project(Operation operation, JsonNode raw, JsonNode outputSchema, String asset) {
+        var result = mapper.createObjectNode();
+        if (raw == null || !raw.isObject()) {
+            throw upstream("INVALID_UPSTREAM_RESULT");
+        }
+        outputSchema.path("properties").fieldNames().forEachRemaining(field -> {
+            String pointer = operation.definition().output().get(field);
+            if (pointer == null) {
+                throw upstream("INVALID_UPSTREAM_RESULT");
+            }
+            JsonNode value = raw.at(pointer);
+            if (value.isTextual() || value.isNumber() || value.isBoolean()) {
+                result.set(field, value);
+            } else if (!value.isMissingNode()) {
+                throw upstream("INVALID_UPSTREAM_RESULT");
+            }
+        });
+        if (!asset.equals(result.path("asset_id").textValue()) || !Contracts.conforms(outputSchema, result)
+                || json.write(result).length() > 8192) {
+            throw upstream("INVALID_UPSTREAM_RESULT");
+        }
+        return result;
+    }
+
+    private CloseableHttpClient createClient(Operation operation) {
+        var timeout = Timeout.ofMilliseconds(operation.definition().timeoutMs());
+        var manager = PoolingHttpClientConnectionManagerBuilder.create()
+                .setDnsResolver(new PinnedResolver(operation.origin().getHost(), operation.address()))
+                .setMaxConnTotal(16)
+                .setMaxConnPerRoute(16)
+                .setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(timeout).setSocketTimeout(timeout).build())
+                .build();
+        return HttpClients.custom().setConnectionManager(manager)
+                .setDefaultRequestConfig(RequestConfig.custom().setConnectionRequestTimeout(timeout).setResponseTimeout(timeout).build())
+                .disableRedirectHandling().disableAutomaticRetries().disableContentCompression().disableCookieManagement()
+                .build();
+    }
+
+    private record PinnedResolver(String host, InetAddress address) implements DnsResolver {
+        @Override
+        public InetAddress[] resolve(String name) throws UnknownHostException {
+            requireHost(name);
+            return new InetAddress[]{address};
+        }
+
+        @Override
+        public String resolveCanonicalHostname(String name) throws UnknownHostException {
+            requireHost(name);
+            return host;
+        }
+
+        private void requireHost(String name) throws UnknownHostException {
+            if (!host.equalsIgnoreCase(name)) {
+                throw new UnknownHostException("Unregistered host");
+            }
+        }
+    }
+
+    private static Problem upstream(String code) {
+        return new Problem(502, code, "The upstream operation could not return a valid result.");
+    }
+
+    @PreDestroy
+    public void close() throws IOException {
+        workers.shutdownNow();
+        for (CloseableHttpClient client : clients.values()) {
+            client.close();
+        }
+    }
+}

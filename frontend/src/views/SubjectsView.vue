@@ -1,0 +1,189 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { Copy, KeyRound, Plus, UserRound, UsersRound } from '@lucide/vue'
+import { type Api, copyText, describeError } from '../api'
+import { type IssuedKey, type KeyInfo, type Page, type Subject, roleNames, timeLabel } from '../types'
+import Modal from '../components/Modal.vue'
+
+const props = defineProps<{ api: Api; canWrite: boolean }>()
+const subjects = ref<Subject[]>([])
+const next = ref<string | null>(null)
+const error = ref('')
+const modalError = ref('')
+const loading = ref(true)
+const busy = ref(false)
+const mode = ref<'subject' | 'keys' | null>(null)
+const form = ref({ slug: '', name: '' })
+const activeSubject = ref<Subject>()
+const keys = ref<KeyInfo[]>([])
+const nextKey = ref<string | null>(null)
+const issued = ref<IssuedKey>()
+const pendingRevoke = ref<KeyInfo>()
+const days = ref(30)
+const copied = ref(false)
+
+async function load(append = false) {
+  error.value = ''
+  loading.value = true
+  try {
+    const data = await props.api<Page<Subject>>('/subjects' + (append && next.value ? '?after=' + next.value : ''))
+    subjects.value = [...(append ? subjects.value : []), ...data.items]
+    next.value = data.nextCursor
+  } catch (failure) {
+    error.value = describeError(failure)
+  } finally {
+    loading.value = false
+  }
+}
+
+function createForm() {
+  form.value = { slug: '', name: '' }
+  modalError.value = ''
+  mode.value = 'subject'
+}
+
+async function create() {
+  busy.value = true
+  modalError.value = ''
+  try {
+    await props.api('/subjects', 'POST', form.value)
+    mode.value = null
+    await load()
+  } catch (failure) {
+    modalError.value = describeError(failure)
+  } finally {
+    busy.value = false
+  }
+}
+
+const credentialPath = () => '/subjects/' + encodeURIComponent(activeSubject.value!.slug) + '/api-keys'
+
+async function loadKeys(append = false) {
+  const data = await props.api<Page<KeyInfo>>(credentialPath() + (append && nextKey.value ? '?after=' + nextKey.value : ''))
+  keys.value = [...(append ? keys.value : []), ...data.items]
+  nextKey.value = data.nextCursor
+}
+
+async function openKeys(subject: Subject) {
+  activeSubject.value = subject
+  mode.value = 'keys'
+  issued.value = undefined
+  pendingRevoke.value = undefined
+  copied.value = false
+  keys.value = []
+  nextKey.value = null
+  modalError.value = ''
+  await keyAction(() => loadKeys())
+}
+
+async function keyAction(action: () => Promise<void>) {
+  busy.value = true
+  modalError.value = ''
+  try {
+    await action()
+  } catch (failure) {
+    modalError.value = describeError(failure)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function issue() {
+  await keyAction(async () => {
+    issued.value = await props.api<IssuedKey>(credentialPath(), 'POST', { days: days.value })
+    copied.value = false
+    await loadKeys()
+  })
+}
+
+async function revoke() {
+  const key = pendingRevoke.value
+  if (!key) return
+  await keyAction(async () => {
+    await props.api('/api-keys/' + key.id + '/revoke', 'POST')
+    if (issued.value?.id === key.id) issued.value = undefined
+    pendingRevoke.value = undefined
+    await loadKeys()
+  })
+}
+
+function close() {
+  if (busy.value) return
+  issued.value = undefined
+  pendingRevoke.value = undefined
+  mode.value = null
+}
+
+async function copyKey() {
+  if (!issued.value) return
+  try {
+    await copyText(issued.value.secret)
+    copied.value = true
+  } catch {
+    copied.value = false
+  }
+}
+
+onMounted(() => load())
+</script>
+
+<template>
+  <div class="page-heading">
+    <div><h1>主体与凭证</h1><p>管理 Agent 身份及独立、可撤销的 API Key。</p></div>
+    <button v-if="canWrite" type="button" class="primary" @click="createForm"><Plus :size="17" /> 新建 Agent</button>
+  </div>
+  <section class="panel">
+    <div class="panel-heading"><h2>租户主体</h2></div>
+    <p v-if="error" class="error panel-message" role="alert">{{ error }}</p>
+    <div v-if="subjects.length" class="scroll-table">
+      <table><thead><tr><th>主体</th><th>角色</th><th>操作</th></tr></thead>
+        <tbody><tr v-for="subject in subjects" :key="subject.slug">
+          <td><div class="subject-cell"><span class="table-icon"><UserRound :size="18" /></span>
+            <div><strong>{{ subject.name }}</strong><small class="block muted mono">{{ subject.slug }}</small></div></div></td>
+          <td><span class="pill" data-state="DRAFT">{{ roleNames[subject.role] }}</span></td>
+          <td><button v-if="canWrite && subject.role === 'AGENT'" type="button" class="text-button" @click="openKeys(subject)"><KeyRound :size="15" /> 管理凭证</button><span v-else class="muted">—</span></td>
+        </tr></tbody>
+      </table>
+    </div>
+    <div v-else class="empty"><UsersRound :size="25" /><h3>{{ loading ? '正在加载主体…' : '暂无主体' }}</h3></div>
+    <div v-if="next" class="panel-footer"><button class="secondary" type="button" :disabled="loading" @click="load(true)">加载更多主体</button></div>
+  </section>
+  <Modal v-if="mode === 'subject'" title="新建 Agent" @close="close">
+    <form class="form-stack" @submit.prevent="create">
+      <label>Agent 名称<input v-model.trim="form.name" required maxlength="120" /></label>
+      <label>Agent 标识<input v-model.trim="form.slug" required pattern="[a-z][a-z0-9\-]{2,62}" maxlength="63" /></label>
+      <p v-if="modalError" class="error" role="alert">{{ modalError }}</p>
+      <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="close">取消</button><button class="primary" :disabled="busy">创建 Agent</button></div>
+    </form>
+  </Modal>
+  <Modal v-if="mode === 'keys'" :title="`凭证 · ${activeSubject?.name}`" @close="close">
+    <form class="inline-form" @submit.prevent="issue">
+      <label>有效期（天）<input v-model.number="days" type="number" min="1" max="90" required /></label>
+      <button class="primary" :disabled="busy"><Plus :size="16" /> 签发新凭证</button>
+    </form>
+    <div v-if="issued" class="issued-key">
+      <label>新 API Key（仅显示一次）<div class="copy-field">
+        <input readonly :value="issued.secret" aria-label="新 API Key" />
+        <button type="button" class="icon-button" aria-label="复制新 API Key" @click="copyKey"><Copy :size="17" /></button>
+      </div></label>
+      <small v-if="copied" role="status">已复制</small>
+    </div>
+    <p v-if="modalError" class="error" role="alert">{{ modalError }}</p>
+    <p v-if="!keys.length && !busy" class="inline-empty">此 Agent 尚无凭证。</p>
+    <ul v-if="keys.length" class="compact-list keys-list">
+      <li v-for="key in keys" :key="key.id">
+        <div><code>{{ key.id.slice(0, 12) }}…</code><span class="block muted">有效至 {{ timeLabel(key.expiresAt) }} UTC</span></div>
+        <span v-if="key.revokedAt">已撤销</span>
+        <span v-else-if="new Date(key.expiresAt).getTime() <= Date.now()">已过期</span>
+        <button v-else type="button" class="danger-text" :disabled="busy" @click="pendingRevoke = key">撤销</button>
+      </li>
+    </ul>
+    <p v-if="pendingRevoke" class="error" role="status">确认撤销凭证 {{ pendingRevoke.id.slice(0, 12) }}…？此后使用它的新请求会被拒绝。</p>
+    <div class="form-actions">
+      <button v-if="nextKey" type="button" class="secondary" :disabled="busy" @click="keyAction(() => loadKeys(true))">加载更多凭证</button>
+      <button v-if="pendingRevoke" type="button" class="secondary" :disabled="busy" @click="pendingRevoke = undefined">取消撤销</button>
+      <button v-if="pendingRevoke" type="button" class="danger" :disabled="busy" @click="revoke">确认撤销</button>
+      <button v-else type="button" class="secondary" :disabled="busy" @click="close">关闭</button>
+    </div>
+  </Modal>
+</template>

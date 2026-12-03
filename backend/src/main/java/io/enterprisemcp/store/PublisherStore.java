@@ -1,0 +1,304 @@
+package io.enterprisemcp.store;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import io.enterprisemcp.config.JsonSupport;
+import io.enterprisemcp.domain.Models.*;
+import io.enterprisemcp.domain.Problem;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class PublisherStore {
+    private static final String SERVICES = """
+            SELECT s.*, r.version AS active_version FROM emp_service s
+            LEFT JOIN emp_release r ON (s.tenant, s.slug, s.active_release) = (r.tenant, r.service, r.id)
+            """;
+    private static final String RELEASES = """
+            SELECT r.*, EXISTS(SELECT 1 FROM emp_activation a
+                 WHERE (a.tenant, a.service, a.release_id) = (r.tenant, r.service, r.id)) activated_before
+            FROM emp_release r
+            """;
+
+    private final JdbcTemplate jdbc;
+    private final JsonSupport json;
+
+    public PublisherStore(JdbcTemplate jdbc, JsonSupport json) {
+        this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    public record Credential(Actor actor, byte[] digest) {}
+    public record ServicePointer(String releaseId, long activationEpoch, long policyEpoch, boolean suspended) {}
+
+    public Credential credential(String id) {
+        return first(jdbc.query("""
+                SELECT k.tenant, k.subject, k.digest, s.name, s.role
+                FROM emp_key k JOIN emp_subject s ON (k.tenant, k.subject) = (s.tenant, s.slug)
+                WHERE k.id=? AND k.revoked_at IS NULL AND k.expires_at > UTC_TIMESTAMP(6)
+                """, (rs, row) -> new Credential(new Actor(rs.getString("tenant"), rs.getString("subject"),
+                rs.getString("name"), Role.valueOf(rs.getString("role"))), rs.getBytes("digest")), id));
+    }
+
+    public void bootstrapTenant(String slug, String name) {
+        jdbc.update("INSERT INTO emp_tenant(slug,name) VALUES(?,?) ON DUPLICATE KEY UPDATE slug=slug", slug, name);
+    }
+
+    public void bootstrapSubject(String tenant, Subject subject) {
+        jdbc.update("""
+                INSERT INTO emp_subject(tenant,slug,name,role) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE slug=slug
+                """, tenant, subject.slug(), subject.name(), subject.role().name());
+        if (subject(tenant, subject.slug()).role() != subject.role()) {
+            throw new IllegalStateException("Bootstrap subject role differs from the stored role");
+        }
+    }
+
+    public void bootstrapKey(String id, String tenant, String subject, byte[] digest, Instant expiry) {
+        jdbc.update("""
+                INSERT INTO emp_key(id,tenant,subject,digest,expires_at) VALUES(?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE id=id
+                """, id, tenant, subject, digest, utc(expiry));
+        boolean matches = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM emp_key WHERE id=? AND tenant=? AND subject=? AND digest=?)
+                """, Boolean.class, id, tenant, subject, digest));
+        if (!matches) {
+            throw new IllegalStateException("Bootstrap credential does not match its stored identity");
+        }
+    }
+
+    public Subject subject(String tenant, String slug) {
+        return require(jdbc.query("SELECT slug,name,role FROM emp_subject WHERE tenant=? AND slug=?",
+                subjectRow(), tenant, slug));
+    }
+
+    public List<Subject> subjects(String tenant, String after, int limit) {
+        return jdbc.query("SELECT slug,name,role FROM emp_subject WHERE tenant=? AND slug>? ORDER BY slug LIMIT ?",
+                subjectRow(), tenant, after, limit);
+    }
+
+    public void insertAgent(String tenant, String slug, String name) {
+        jdbc.update("INSERT INTO emp_subject(tenant,slug,name,role) VALUES(?,?,?,'AGENT')", tenant, slug, name);
+    }
+
+    public void insertKey(String id, String tenant, String subject, byte[] digest, Instant expiry) {
+        jdbc.update("INSERT INTO emp_key(id,tenant,subject,digest,expires_at) VALUES(?,?,?,?,?)",
+                id, tenant, subject, digest, utc(expiry));
+    }
+
+    public List<KeyInfo> keys(String tenant, String subject, String after, int limit) {
+        return jdbc.query("""
+                SELECT id,subject,expires_at,revoked_at FROM emp_key
+                WHERE tenant=? AND subject=? AND id>? ORDER BY id LIMIT ?
+                """, (rs, row) -> new KeyInfo(rs.getString("id"), rs.getString("subject"),
+                time(rs, "expires_at"), time(rs, "revoked_at")), tenant, subject, after, limit);
+    }
+
+    public boolean revokeAgentKey(String tenant, String id) {
+        return jdbc.update("""
+                UPDATE emp_key k JOIN emp_subject s ON (k.tenant,k.subject)=(s.tenant,s.slug)
+                SET k.revoked_at=COALESCE(k.revoked_at,UTC_TIMESTAMP(6))
+                WHERE k.tenant=? AND k.id=? AND s.role='AGENT'
+                """, tenant, id) == 1;
+    }
+
+    public List<ServiceSummary> services(String tenant, String after, int limit) {
+        return jdbc.query("""
+                SELECT s.slug, s.active_release, r.version, s.suspended, s.updated_at,
+                       JSON_UNQUOTE(JSON_EXTRACT(s.draft,'$.name')) name,
+                       JSON_UNQUOTE(JSON_EXTRACT(s.draft,'$.description')) description,
+                       JSON_LENGTH(JSON_EXTRACT(s.draft,'$.capabilities')) capability_count
+                FROM emp_service s LEFT JOIN emp_release r
+                  ON (s.tenant,s.slug,s.active_release)=(r.tenant,r.service,r.id)
+                WHERE s.tenant=? AND s.slug>? ORDER BY s.slug LIMIT ?
+                """, (rs, row) -> new ServiceSummary(rs.getString("slug"), rs.getString("name"),
+                rs.getString("description"), rs.getBoolean("suspended") ? "SUSPENDED"
+                        : rs.getString("active_release") == null ? "DRAFT" : "ACTIVE",
+                rs.getString("version"), rs.getInt("capability_count"), time(rs, "updated_at")),
+                tenant, after, limit);
+    }
+
+    public ServicePointer pointer(String tenant, String slug) {
+        return require(jdbc.query("""
+                SELECT active_release,activation_epoch,policy_epoch,suspended
+                FROM emp_service WHERE tenant=? AND slug=?
+                """, (rs, row) -> new ServicePointer(rs.getString("active_release"), rs.getLong("activation_epoch"),
+                rs.getLong("policy_epoch"), rs.getBoolean("suspended")), tenant, slug));
+    }
+
+    public Service service(String tenant, String slug) {
+        return require(jdbc.query(SERVICES + " WHERE s.tenant=? AND s.slug=?", this::mapService, tenant, slug));
+    }
+
+    public Service lockService(String tenant, String slug) {
+        require(jdbc.query("SELECT slug FROM emp_service WHERE tenant=? AND slug=? FOR UPDATE",
+                (rs, row) -> rs.getString(1), tenant, slug));
+        return service(tenant, slug);
+    }
+
+    public void insertService(String tenant, String slug, Draft draft) {
+        jdbc.update("INSERT INTO emp_service(tenant,slug,draft) VALUES(?,?,?)", tenant, slug, json.write(draft));
+    }
+
+    public void updateDraft(String tenant, String slug, Draft draft) {
+        jdbc.update("""
+                UPDATE emp_service SET draft=?, draft_version=draft_version+1, updated_at=UTC_TIMESTAMP(6)
+                WHERE tenant=? AND slug=?
+                """, json.write(draft), tenant, slug);
+    }
+
+    public void setSuspended(String tenant, String slug, boolean suspended) {
+        jdbc.update("""
+                UPDATE emp_service SET suspended=?, policy_epoch=policy_epoch+1,updated_at=UTC_TIMESTAMP(6)
+                WHERE tenant=? AND slug=?
+                """, suspended, tenant, slug);
+    }
+
+    public void insertReport(String tenant, String slug, TestReport report) {
+        jdbc.update("""
+                INSERT INTO emp_test_report(tenant,service,id,draft_version,manifest_hash,cases,passed)
+                VALUES(?,?,?,?,?,?,?)
+                """, tenant, slug, report.id(), report.draftVersion(), report.manifestHash(),
+                json.write(report.cases()), report.passed());
+    }
+
+    public TestReport report(String tenant, String slug, String id) {
+        return require(jdbc.query("""
+                SELECT * FROM emp_test_report WHERE tenant=? AND service=? AND id=?
+                """, this::mapReport, tenant, slug, id));
+    }
+
+    public TestReport latestReport(String tenant, String slug, long draftVersion) {
+        return first(jdbc.query("""
+                SELECT * FROM emp_test_report WHERE tenant=? AND service=? AND draft_version=?
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """, this::mapReport, tenant, slug, draftVersion));
+    }
+
+    private TestReport mapReport(ResultSet rs, int row) throws SQLException {
+        return new TestReport(rs.getString("id"), rs.getLong("draft_version"), rs.getString("manifest_hash"),
+                json.stored(rs.getString("cases"), new TypeReference<>() {}), rs.getBoolean("passed"), time(rs, "created_at"));
+    }
+
+    public void insertRelease(String tenant, String service, Release release, Manifest manifest) {
+        jdbc.update("""
+                INSERT INTO emp_release(tenant,service,id,version,manifest,manifest_hash,base_epoch,report_id,author,summary)
+                VALUES(?,?,?,?,?,?,?,?,?,?)
+                """, tenant, service, release.id(), release.version(), json.write(manifest), release.manifestHash(),
+                release.baseEpoch(), release.reportId(), release.author(), release.summary());
+    }
+
+    public FrozenRelease frozen(String tenant, String service, String id) {
+        FrozenRelease frozen = require(jdbc.query(RELEASES + " WHERE r.tenant=? AND r.service=? AND r.id=?",
+                (rs, row) -> new FrozenRelease(mapRelease(rs, row),
+                        json.stored(rs.getString("manifest"), Manifest.class)), tenant, service, id));
+        if (!json.hash(frozen.manifest()).equals(frozen.release().manifestHash())) {
+            throw new IllegalStateException("Stored release manifest failed integrity validation");
+        }
+        return frozen;
+    }
+
+    public List<Release> releases(String tenant, String service, int limit) {
+        return jdbc.query(RELEASES + """
+                 WHERE r.tenant=? AND r.service=? ORDER BY r.created_at DESC, r.id DESC LIMIT ?
+                """, this::mapRelease, tenant, service, limit);
+    }
+
+    public void review(String tenant, String service, String id, ReviewState state, String reviewer, String note) {
+        jdbc.update("UPDATE emp_release SET state=?,reviewer=?,review_note=? WHERE tenant=? AND service=? AND id=?",
+                state.name(), reviewer, note, tenant, service, id);
+    }
+
+    public void activate(String tenant, Service service, String releaseId, String subject, String action, String reason) {
+        long epoch = service.activationEpoch() + 1;
+        jdbc.update("""
+                UPDATE emp_service SET active_release=?,activation_epoch=?,updated_at=UTC_TIMESTAMP(6)
+                WHERE tenant=? AND slug=?
+                """, releaseId, epoch, tenant, service.slug());
+        jdbc.update("""
+                INSERT INTO emp_activation(tenant,service,epoch,release_id,previous_id,actor,action,reason)
+                VALUES(?,?,?,?,?,?,?,?)
+                """, tenant, service.slug(), epoch, releaseId, service.activeReleaseId(), subject, action, reason);
+    }
+
+    public Access access(String tenant, String service, String subject) {
+        Access access = first(jdbc.query("SELECT policy FROM emp_grant WHERE tenant=? AND service=? AND subject=?",
+                (rs, row) -> json.stored(rs.getString(1), Access.class), tenant, service, subject));
+        return access == null ? Access.NONE : access;
+    }
+
+    public void replaceAccess(String tenant, String service, String subject, Access access) {
+        if (access.equals(Access.NONE)) {
+            jdbc.update("DELETE FROM emp_grant WHERE tenant=? AND service=? AND subject=?", tenant, service, subject);
+        } else {
+            jdbc.update("""
+                    INSERT INTO emp_grant(tenant,service,subject,policy) VALUES(?,?,?,?)
+                    ON DUPLICATE KEY UPDATE policy=?
+                    """, tenant, service, subject, json.write(access), json.write(access));
+        }
+        jdbc.update("UPDATE emp_service SET policy_epoch=policy_epoch+1 WHERE tenant=? AND slug=?", tenant, service);
+    }
+
+    public void audit(RequestContext request, String service, String releaseId, String action, String target,
+                      String result, long durationMs) {
+        jdbc.update("""
+                INSERT INTO emp_audit(tenant,subject,request_id,service,release_id,action,target,result,duration_ms)
+                VALUES(?,?,?,?,?,?,?,?,?)
+                """, request.actor().tenant(), request.actor().subject(), request.requestId(), service, releaseId,
+                action, target, result, durationMs);
+    }
+
+    public List<AuditEvent> auditEvents(String tenant, String service, long before, int limit) {
+        return jdbc.query("""
+                SELECT * FROM emp_audit WHERE tenant=? AND id<? AND (? IS NULL OR service=?)
+                ORDER BY id DESC LIMIT ?
+                """, (rs, row) -> new AuditEvent(rs.getString("id"), rs.getString("subject"),
+                rs.getString("request_id"), rs.getString("service"), rs.getString("release_id"),
+                rs.getString("action"), rs.getString("target"), rs.getString("result"),
+                rs.getLong("duration_ms"), time(rs, "created_at")), tenant, before, service, service, limit);
+    }
+
+    private Service mapService(ResultSet rs, int row) throws SQLException {
+        return new Service(rs.getString("slug"), json.stored(rs.getString("draft"), Draft.class),
+                rs.getLong("draft_version"), rs.getString("active_release"), rs.getString("active_version"),
+                rs.getLong("activation_epoch"), rs.getLong("policy_epoch"), rs.getBoolean("suspended"),
+                time(rs, "updated_at"));
+    }
+
+    private Release mapRelease(ResultSet rs, int row) throws SQLException {
+        return new Release(rs.getString("id"), rs.getString("version"), rs.getString("manifest_hash"),
+                rs.getLong("base_epoch"), rs.getString("report_id"), rs.getString("author"),
+                rs.getString("summary"), ReviewState.valueOf(rs.getString("state")), rs.getString("reviewer"),
+                rs.getString("review_note"), time(rs, "created_at"), rs.getBoolean("activated_before"));
+    }
+
+    private RowMapper<Subject> subjectRow() {
+        return (rs, row) -> new Subject(rs.getString("slug"), rs.getString("name"), Role.valueOf(rs.getString("role")));
+    }
+
+    private static Instant time(ResultSet rs, String column) throws SQLException {
+        LocalDateTime value = rs.getObject(column, LocalDateTime.class);
+        return value == null ? null : value.toInstant(ZoneOffset.UTC);
+    }
+
+    private static LocalDateTime utc(Instant value) {
+        return LocalDateTime.ofInstant(value, ZoneOffset.UTC);
+    }
+
+    private static <T> T first(List<T> rows) {
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private static <T> T require(List<T> rows) {
+        T row = first(rows);
+        if (row == null) {
+            throw Problem.missing();
+        }
+        return row;
+    }
+}

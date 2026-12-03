@@ -1,0 +1,175 @@
+package io.enterprisemcp.runtime;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.Problem;
+import java.math.BigDecimal;
+import java.util.HashSet;
+import java.util.Set;
+
+public final class Contracts {
+    private static final String DIALECT = "https://json-schema.org/draft/2020-12/schema";
+    private static final Set<String> ROOT = Set.of("$schema", "type", "properties", "required", "additionalProperties");
+    private static final Set<String> BASIC = Set.of("type", "description", "enum", "default");
+    private static final Set<String> STRING = Set.of("minLength", "maxLength");
+    private static final Set<String> NUMBER = Set.of("minimum", "maximum");
+    private static final BigDecimal BOUND = new BigDecimal("1000000000000");
+
+    private Contracts() {}
+
+    public static void check(JsonNode schema, String label) {
+        Checks.demand(schema != null && schema.isObject() && "object".equals(schema.path("type").textValue())
+                && schema.path("properties").isObject() && schema.path("properties").size() <= 24
+                && schema.path("additionalProperties").isBoolean() && !schema.path("additionalProperties").booleanValue(),
+                label + " must be an object schema with explicit properties and additionalProperties=false.");
+        Checks.demand(!schema.has("$schema") || DIALECT.equals(schema.path("$schema").textValue()), label + " has an unsupported dialect.");
+        schema.fieldNames().forEachRemaining(field -> Checks.demand(ROOT.contains(field), label + " has an unsupported root keyword."));
+        JsonNode properties = schema.get("properties");
+        properties.properties().forEach(field -> {
+            Checks.demand(Checks.name(field.getKey()), label + " contains an invalid property name.");
+            checkScalar(field.getValue(), label);
+        });
+        if (schema.has("required")) {
+            JsonNode required = schema.get("required");
+            Checks.demand(required.isArray() && required.size() <= properties.size(), label + " has an invalid required list.");
+            Set<String> keys = new HashSet<>();
+            required.forEach(item -> Checks.demand(item.isTextual() && properties.has(item.textValue()) && keys.add(item.textValue()),
+                    label + " has an unknown or repeated required field."));
+        }
+    }
+
+    private static void checkScalar(JsonNode schema, String label) {
+        String type = schema.path("type").asText("");
+        Checks.demand(schema.isObject() && Set.of("string", "boolean", "number", "integer").contains(type),
+                label + " only supports scalar properties.");
+        Set<String> constraints = "string".equals(type) ? STRING : "boolean".equals(type) ? Set.of() : NUMBER;
+        schema.fieldNames().forEachRemaining(field -> Checks.demand(BASIC.contains(field) || constraints.contains(field),
+                label + " contains an unsupported property keyword."));
+        Checks.demand(!schema.has("description") || (schema.get("description").isTextual()
+                && schema.get("description").textValue().length() <= 400), label + " has an invalid property description.");
+        if ("string".equals(type)) {
+            int min = length(schema, "minLength", 0);
+            int max = length(schema, "maxLength", 256);
+            Checks.demand(min <= max, label + " has inconsistent string bounds.");
+        } else if (constraints.equals(NUMBER)) {
+            BigDecimal min = bound(schema, "minimum", BOUND.negate());
+            BigDecimal max = bound(schema, "maximum", BOUND);
+            Checks.demand(min.compareTo(max) <= 0, label + " has inconsistent numeric bounds.");
+        }
+        if (schema.has("enum")) {
+            JsonNode values = schema.get("enum");
+            Checks.demand(values.isArray() && !values.isEmpty() && values.size() <= 32, label + " has an invalid enum.");
+            Set<JsonNode> unique = new HashSet<>();
+            values.forEach(value -> Checks.demand(fitsScalar(schema, value) && unique.add(value),
+                    label + " has a repeated or invalid enum value."));
+        }
+        Checks.demand(!schema.has("default") || conformsScalar(schema, schema.get("default")), label + " has an invalid default.");
+    }
+
+    private static int length(JsonNode schema, String name, int fallback) {
+        JsonNode value = schema.get(name);
+        if (value == null) {
+            return fallback;
+        }
+        Checks.demand(value.isIntegralNumber() && value.canConvertToInt() && value.intValue() >= 0
+                && value.intValue() <= 256, "Invalid string bound.");
+        return value.intValue();
+    }
+
+    private static BigDecimal bound(JsonNode schema, String name, BigDecimal fallback) {
+        JsonNode value = schema.get(name);
+        if (value == null) {
+            return fallback;
+        }
+        Checks.demand(validNumber(value), "Invalid numeric bound.");
+        return value.decimalValue();
+    }
+
+    private static boolean validNumber(JsonNode value) {
+        if (!value.isNumber() || (value.isFloatingPointNumber() && !Double.isFinite(value.doubleValue()))) {
+            return false;
+        }
+        BigDecimal number = value.decimalValue();
+        return number.abs().compareTo(BOUND) <= 0 && number.scale() <= 12 && number.scale() >= -12;
+    }
+
+    private static boolean fitsScalar(JsonNode schema, JsonNode value) {
+        return switch (schema.get("type").textValue()) {
+            case "string" -> {
+                if (!value.isTextual()) {
+                    yield false;
+                }
+                String text = value.textValue();
+                int size = text.codePointCount(0, text.length());
+                yield size >= schema.path("minLength").asInt(0) && size <= schema.path("maxLength").asInt(256);
+            }
+            case "boolean" -> value.isBoolean();
+            case "integer", "number" -> validNumber(value)
+                    && (!"integer".equals(schema.get("type").textValue()) || value.decimalValue().stripTrailingZeros().scale() <= 0)
+                    && value.decimalValue().compareTo(bound(schema, "minimum", BOUND.negate())) >= 0
+                    && value.decimalValue().compareTo(bound(schema, "maximum", BOUND)) <= 0;
+            default -> false;
+        };
+    }
+
+    private static boolean conformsScalar(JsonNode schema, JsonNode value) {
+        if (!fitsScalar(schema, value)) {
+            return false;
+        }
+        JsonNode values = schema.get("enum");
+        if (values == null) {
+            return true;
+        }
+        for (JsonNode candidate : values) {
+            if (candidate.equals(value) || (value.isNumber() && candidate.decimalValue().compareTo(value.decimalValue()) == 0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean conforms(JsonNode schema, JsonNode value) {
+        if (value == null || !value.isObject()) {
+            return false;
+        }
+        JsonNode properties = schema.get("properties");
+        for (var field : value.properties()) {
+            JsonNode definition = properties.get(field.getKey());
+            if (definition == null || !conformsScalar(definition, field.getValue())) {
+                return false;
+            }
+        }
+        for (JsonNode required : schema.path("required")) {
+            if (!value.has(required.textValue())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static ObjectNode normalize(JsonNode schema, JsonNode input) {
+        if (!(input instanceof ObjectNode object)) {
+            throw Problem.input();
+        }
+        ObjectNode normalized = object.deepCopy();
+        schema.get("properties").properties().forEach(field -> {
+            if (!normalized.has(field.getKey()) && field.getValue().has("default")) {
+                normalized.set(field.getKey(), field.getValue().get("default"));
+            }
+        });
+        if (!conforms(schema, normalized)) {
+            throw Problem.input();
+        }
+        return normalized;
+    }
+
+    static boolean required(JsonNode schema, String field) {
+        for (JsonNode value : schema.path("required")) {
+            if (field.equals(value.textValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+}

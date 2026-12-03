@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+emp_config_dir="$PWD/.local"
+export COMPOSE_PROJECT_NAME=enterprise-mcp-dev
+source scripts/local-env.sh
+docker compose up -d --wait database
+npm --prefix frontend ci
+npm --prefix frontend run build
+mvn -B -ntp -f backend/pom.xml -Dmaven.test.skip=true clean package
+printf 'Operator keys are stored in %s\n' "$EMP_BOOTSTRAP_FILE"
+exec java -jar backend/target/enterprise-mcp.jar

@@ -1,0 +1,491 @@
+package io.enterprisemcp;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.enterprisemcp.config.Bootstrap.TenantSeed;
+import io.enterprisemcp.runtime.DemoInventory;
+import io.modelcontextprotocol.client.McpClient;
+import io.modelcontextprotocol.client.McpSyncClient;
+import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
+import io.modelcontextprotocol.spec.McpSchema;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class PublisherFlowTest {
+    private static final String TOOL = "server_disk_usage";
+    private static final String RESOURCE = "emp://inventory/guide";
+    private static final String TEMPLATE = "inventory://assets/{asset_id}";
+    private static final String PROMPT = "inspection_report";
+    private static final String VERSION = "2025-11-25";
+    private static final String API = "/api/admin/v1";
+    private static final String MANAGE = "/services/";
+    private static final String ASSET = "SERVER-001";
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    private static final Map<String, Object> INPUT = Map.of("type", "object", "additionalProperties", false,
+            "properties", Map.of("asset_id", Map.of("type", "string", "maxLength", 64)), "required", List.of("asset_id"));
+    private static final Map<String, Object> OUTPUT = Map.of("type", "object", "additionalProperties", false,
+            "properties", Map.of("asset_id", Map.of("type", "string"), "mount", Map.of("type", "string"),
+                    "usage_percent", Map.of("type", "number", "minimum", 0, "maximum", 100)),
+            "required", List.of("asset_id", "mount", "usage_percent"));
+
+    @LocalServerPort int port;
+    @Autowired ObjectMapper mapper;
+    @Autowired DemoInventory demo;
+
+    String author;
+    String reviewer;
+    String auditor;
+    String novaAuthor;
+    String novaReviewer;
+
+    @BeforeEach
+    void operators() throws Exception {
+        TenantSeed[] tenants = mapper.readValue(Path.of(System.getenv("EMP_BOOTSTRAP_FILE")).toFile(), TenantSeed[].class);
+        author = secret(tenants, "acme", "author");
+        reviewer = secret(tenants, "acme", "reviewer");
+        auditor = secret(tenants, "acme", "auditor");
+        novaAuthor = secret(tenants, "nova", "author");
+        novaReviewer = secret(tenants, "nova", "reviewer");
+    }
+
+    @Test
+    void sdkInitializesDiscoversAndUsesFourCapabilityKinds() throws Exception {
+        String service = slug("inventory");
+        setupDraft(author, service, "巡检指南 v1", sampleCapabilities(true));
+        JsonNode release = publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("TOOL", TOOL, ASSET), scope("RESOURCE", RESOURCE),
+                scope("TEMPLATE", TEMPLATE, ASSET), scope("PROMPT", PROMPT)));
+
+        try (McpSyncClient client = client("acme", service, agent.secret())) {
+            var initialized = client.initialize();
+            assertThat(initialized.protocolVersion()).isEqualTo(VERSION);
+            assertThat(initialized.serverInfo().version()).isEqualTo("1.0.0");
+            assertThat(client.listTools().tools()).extracting(McpSchema.Tool::name).containsExactly(TOOL);
+            var result = client.callTool(new McpSchema.CallToolRequest(TOOL, Map.of("asset_id", ASSET)));
+            assertThat(result.isError()).isFalse();
+            JsonNode output = mapper.valueToTree(result.structuredContent());
+            assertThat(output.path("usage_percent").intValue()).isEqualTo(68);
+            assertThat(output.path("asset_id").asText()).isEqualTo(ASSET);
+            assertThat(output.has("internalTag")).isFalse();
+            assertThat(client.listResources().resources()).extracting(McpSchema.Resource::uri).containsExactly(RESOURCE);
+            assertThat(client.listResourceTemplates().resourceTemplates()).extracting(McpSchema.ResourceTemplate::uriTemplate)
+                    .containsExactly(TEMPLATE);
+            var resource = client.readResource(new McpSchema.ReadResourceRequest(RESOURCE));
+            assertThat(((McpSchema.TextResourceContents) resource.contents().getFirst()).text()).isEqualTo("巡检指南 v1");
+            var dynamic = client.readResource(new McpSchema.ReadResourceRequest("inventory://assets/" + ASSET));
+            assertThat(((McpSchema.TextResourceContents) dynamic.contents().getFirst()).text()).contains("\"usage_percent\":68");
+            assertThat(client.listPrompts().prompts()).extracting(McpSchema.Prompt::name).containsExactly(PROMPT);
+            var prompt = client.getPrompt(new McpSchema.GetPromptRequest(PROMPT, Map.of("asset_group", "示例组")));
+            assertThat(((McpSchema.TextContent) prompt.messages().getFirst().content()).text()).isEqualTo("请巡检示例组");
+        }
+
+        JsonNode rows = data(auditor, "GET", "/audit?service=" + service, null, 200).path("items");
+        assertThat(rows.toString()).contains("MCP_CALL", "STARTED", release.get("id").asText(), "RELEASE_ACTIVATE")
+                .doesNotContain(ASSET, "internalTag", agent.secret());
+    }
+
+    @Test
+    void draftEditsStayOfflineAndRollbackKeepsPolicyAndSuspension() throws Exception {
+        String service = slug("stable");
+        setupDraft(author, service, "v1", sampleCapabilities(false));
+        JsonNode first = publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("RESOURCE", RESOURCE), scope("TOOL", TOOL, ASSET)));
+
+        save(author, service, 1, "v2", sampleCapabilities(false), 200);
+        assertThat(resource(port, "acme", service, agent.secret())).isEqualTo("v1");
+        publish(author, reviewer, service, "1.1.0", 2, 1);
+        assertThat(resource(port, "acme", service, agent.secret())).isEqualTo("v2");
+
+        grant(author, service, agent, List.of(scope("RESOURCE", RESOURCE)));
+        data(reviewer, "PUT", MANAGE + service + "/suspension", Map.of("suspended", true, "reason", "maintenance"), 200);
+        JsonNode rolled = data(reviewer, "POST", MANAGE + service + "/rollback", Map.of(
+                "releaseId", first.path("id").asText(), "expectedEpoch", 2, "reason", "restore guide"), 200);
+        assertThat(rolled.path("status").asText()).isEqualTo("SUSPENDED");
+        assertThat(rolled.path("activationEpoch").longValue()).isEqualTo(3);
+        assertThat(rpc(port, "acme", service, agent.secret(), "tools/list", Map.of()).statusCode()).isEqualTo(404);
+        data(reviewer, "PUT", MANAGE + service + "/suspension", Map.of("suspended", false, "reason", "maintenance completed"), 200);
+        assertThat(resource(port, "acme", service, agent.secret())).isEqualTo("v1");
+        assertThat(rpcResult(port, "acme", service, agent.secret(), "tools/list", Map.of()).path("tools")).isEmpty();
+    }
+
+    @Test
+    void grantsAndAssetScopeAreRecheckedBeforeAnyDownstreamRequest() throws Exception {
+        String service = slug("access");
+        setupDraft(author, service, "guide", sampleCapabilities(false));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent visible = agent(author);
+        Agent hidden = agent(author);
+        grant(author, service, visible, List.of(scope("TOOL", TOOL, ASSET)));
+        grant(author, service, hidden, List.of());
+
+        int visits = demo.requestCount();
+        assertThat(rpcResult(port, "acme", service, hidden.secret(), "tools/list", Map.of()).path("tools")).isEmpty();
+        JsonNode denied = call(port, "acme", service, hidden.secret(), TOOL, Map.of("asset_id", ASSET));
+        JsonNode nonexistent = call(port, "acme", service, hidden.secret(), "unknown_tool", Map.of("asset_id", ASSET));
+        assertThat(denied).isEqualTo(nonexistent);
+        assertThat(call(port, "acme", service, visible.secret(), TOOL, Map.of("asset_id", "SERVER-002")).toString())
+                .contains("ASSET_UNAVAILABLE");
+        assertThat(call(port, "acme", service, visible.secret(), TOOL, Map.of("asset_id", List.of(ASSET))).toString())
+                .contains("INVALID_ARGUMENTS");
+        assertThat(call(port, "acme", service, visible.secret(), TOOL, Map.of("asset_id", ASSET, "other", true)).toString())
+                .contains("INVALID_ARGUMENTS");
+        assertThat(demo.requestCount()).isEqualTo(visits);
+
+        grant(author, service, visible, List.of(scope("TOOL", TOOL, "SERVER-999")));
+        assertThat(call(port, "acme", service, visible.secret(), TOOL, Map.of("asset_id", "SERVER-999")).toString())
+                .contains("ASSET_UNAVAILABLE");
+        assertThat(demo.requestCount()).isEqualTo(visits + 1);
+    }
+
+    @Test
+    void tenantsCanPublishSameServiceWithoutSharingDataOrKeys() throws Exception {
+        String service = slug("tenant");
+        setupDraft(author, service, "acme", sampleCapabilities(false));
+        setupDraft(novaAuthor, service, "nova", sampleCapabilities(false));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        publish(novaAuthor, novaReviewer, service, "1.0.0", 1, 0);
+        Agent acme = agent(author);
+        Agent nova = agent(novaAuthor);
+        grant(author, service, acme, List.of(scope("TOOL", TOOL, ASSET)));
+        grant(novaAuthor, service, nova, List.of(scope("TOOL", TOOL, ASSET)));
+
+        assertThat(call(port, "acme", service, acme.secret(), TOOL, Map.of("asset_id", ASSET))
+                .path("structuredContent").path("usage_percent").intValue()).isEqualTo(68);
+        assertThat(call(port, "nova", service, nova.secret(), TOOL, Map.of("asset_id", ASSET))
+                .path("structuredContent").path("usage_percent").intValue()).isEqualTo(24);
+        assertThat(rpc(port, "nova", service, acme.secret(), "tools/list", Map.of()).statusCode()).isEqualTo(404);
+        request(port, author, "GET", API + MANAGE + service + "/grants/" + nova.slug(), null, 404);
+        request(port, author, "POST", API + "/api-keys/" + nova.keyId() + "/revoke", null, 404);
+        request(port, nova.secret(), "GET", API + "/session", null, 403);
+    }
+
+    @Test
+    void activationIsCompareAndSwapAndApprovalUsesIndependentRole() throws Exception {
+        String service = slug("activation");
+        setupDraft(author, service, "guide", sampleCapabilities(false));
+        JsonNode a = freeze(author, service, "1.0.0", 1, 0);
+        JsonNode b = freeze(author, service, "1.1.0", 1, 0);
+        String route = releasePath(service, a);
+        request(port, author, "POST", API + route + "/review", reviewForm(a), 403);
+        request(port, reviewer, "POST", API + route + "/review",
+                Map.of("manifestHash", "wrong", "approve", true, "note", "verified"), 409);
+        review(reviewer, service, a);
+        review(reviewer, service, b);
+        try (var threads = Executors.newFixedThreadPool(2)) {
+            var first = threads.submit(() -> send(port, author, "POST", API + route + "/activate",
+                    activation(a, 0), Map.of()).statusCode());
+            var second = threads.submit(() -> send(port, author, "POST", API + releasePath(service, b) + "/activate",
+                    activation(b, 0), Map.of()).statusCode());
+            assertThat(List.of(first.get(12, TimeUnit.SECONDS), second.get(12, TimeUnit.SECONDS))).containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(data(author, "GET", MANAGE + service, null, 200).path("activationEpoch").intValue()).isEqualTo(1);
+        assertThat(data(auditor, "GET", "/audit?service=" + service, null, 200).path("items"))
+                .filteredOn(row -> "RELEASE_ACTIVATE".equals(row.path("action").asText())).hasSize(1);
+    }
+
+    @Test
+    void oldAndFailedFixtureReportsCannotFreezeANewDraft() throws Exception {
+        String service = slug("fixture");
+        setupDraft(author, service, "guide", sampleCapabilities(false));
+        JsonNode report = data(author, "POST", MANAGE + service + "/tests", Map.of("expectedDraftVersion", 1), 201);
+        assertThat(report.path("passed").asBoolean()).isTrue();
+        save(author, service, 0, "stale", sampleCapabilities(false), 409);
+        ObjectNode tool = (ObjectNode) mapper.valueToTree(tool(TOOL));
+        ((ObjectNode) tool.path("outputSchema").path("properties").path("usage_percent")).put("minimum", 99);
+        save(author, service, 1, "new", List.of(tool), 200);
+        request(port, author, "POST", API + MANAGE + service + "/releases", freezeForm("1.0.0", 2, 0, report), 409);
+        JsonNode failed = data(author, "POST", MANAGE + service + "/tests", Map.of("expectedDraftVersion", 2), 201);
+        assertThat(failed.path("passed").asBoolean()).isFalse();
+        assertThat(failed.path("cases").get(0).path("code").asText()).isEqualTo("INVALID_UPSTREAM_RESULT");
+        request(port, author, "POST", API + MANAGE + service + "/releases", freezeForm("1.0.0", 2, 0, failed), 409);
+    }
+
+    @Test
+    void grantChangesAndReleaseChangesInvalidateOpaqueCursors() throws Exception {
+        String service = slug("paged");
+        var capabilities = java.util.stream.IntStream.range(0, 53)
+                .mapToObj(index -> tool("disk_" + String.format("%02d", index))).toList();
+        setupDraft(author, service, "guide", capabilities);
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        var scopes = capabilities.stream().map(tool -> scope("TOOL", (String) tool.get("key"), ASSET)).toList();
+        grant(author, service, agent, scopes);
+        JsonNode first = rpcResult(port, "acme", service, agent.secret(), "tools/list", Map.of());
+        assertThat(first.path("tools")).hasSize(50);
+        String cursor = first.path("nextCursor").asText();
+        JsonNode next = rpcResult(port, "acme", service, agent.secret(), "tools/list", Map.of("cursor", cursor));
+        assertThat(next.path("tools")).hasSize(3);
+        assertThat(json(rpc(port, "acme", service, agent.secret(), "tools/list", Map.of("cursor", cursor + "0")))
+                .path("error").path("message").asText()).isEqualTo("INVALID_CURSOR");
+
+        grant(author, service, agent, scopes.subList(0, 52));
+        assertThat(json(rpc(port, "acme", service, agent.secret(), "tools/list", Map.of("cursor", cursor)))
+                .path("error").path("message").asText()).isEqualTo("INVALID_CURSOR");
+        String current = rpcResult(port, "acme", service, agent.secret(), "tools/list", Map.of()).path("nextCursor").asText();
+        save(author, service, 1, "new", capabilities, 200);
+        publish(author, reviewer, service, "1.1.0", 2, 1);
+        assertThat(json(rpc(port, "acme", service, agent.secret(), "tools/list", Map.of("cursor", current)))
+                .path("error").path("message").asText()).isEqualTo("INVALID_CURSOR");
+    }
+
+    @Test
+    void revokedKeyIsDeniedByIndependentRuntimeReadingTheSameDatabase() throws Exception {
+        String service = slug("replica");
+        setupDraft(author, service, "persisted", sampleCapabilities(false));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("RESOURCE", RESOURCE), scope("TOOL", TOOL, ASSET)));
+        try (var second = new SpringApplicationBuilder(PublisherApplication.class).run("--server.port=0")) {
+            int secondPort = ((ServletWebServerApplicationContext) second).getWebServer().getPort();
+            assertThat(resource(secondPort, "acme", service, agent.secret())).isEqualTo("persisted");
+            data(reviewer, "PUT", MANAGE + service + "/suspension", Map.of("suspended", true, "reason", "pause"), 200);
+            assertThat(rpc(secondPort, "acme", service, agent.secret(), "tools/list", Map.of()).statusCode()).isEqualTo(404);
+            data(reviewer, "PUT", MANAGE + service + "/suspension", Map.of("suspended", false, "reason", "resume"), 200);
+            grant(author, service, agent, List.of(scope("RESOURCE", RESOURCE)));
+            assertThat(rpcResult(secondPort, "acme", service, agent.secret(), "tools/list", Map.of()).path("tools")).isEmpty();
+            request(port, author, "POST", API + "/api-keys/" + agent.keyId() + "/revoke", null, 204);
+            assertThat(rpc(secondPort, "acme", service, agent.secret(), "tools/list", Map.of()).statusCode()).isEqualTo(401);
+        }
+        assertThat(rpc(port, "acme", service, agent.secret(), "tools/list", Map.of()).statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void ingressRejectsWrongProtocolOriginAndOversizedBodies() throws Exception {
+        String service = slug("ingress");
+        setupDraft(author, service, "guide", sampleCapabilities(false));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of());
+        String endpoint = endpoint("acme", service);
+        Map<String, Object> message = Map.of("jsonrpc", "2.0", "id", 7, "method", "tools/list");
+        Map<String, String> accept = Map.of("Accept", "application/json, text/event-stream");
+        assertThat(send(port, agent.secret(), "POST", endpoint, message, Map.of(
+                "Accept", accept.get("Accept"), "Origin", "https://console.example.test")).statusCode()).isEqualTo(403);
+        assertThat(send(port, agent.secret(), "POST", endpoint, message, Map.of(
+                "Accept", accept.get("Accept"), "MCP-Protocol-Version", "2026-07-28")).statusCode()).isEqualTo(400);
+        assertThat(send(port, agent.secret(), "GET", endpoint, null, accept).statusCode()).isEqualTo(405);
+        assertThat(send(port, agent.secret(), "POST", endpoint, Map.of("value", "a".repeat(270000)), accept)
+                .statusCode()).isEqualTo(413);
+        assertThat(send(port, agent.secret(), "POST", endpoint, Map.of("jsonrpc", "1.0", "id", 1, "method", "ping"), accept)
+                .statusCode()).isEqualTo(400);
+        assertThat(send(port, null, "POST", endpoint, message, accept).statusCode()).isEqualTo(401);
+        assertThat(send(port, author, "POST", endpoint, message, accept).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void unregisteredOperationsAndUnsupportedSchemaKeywordsAreRejected() throws Exception {
+        String service = slug("schema");
+        data(author, "POST", "/services", Map.of("slug", service, "name", "schema"), 201);
+        ObjectNode tool = mapper.valueToTree(tool(TOOL));
+        tool.put("operation", "unregistered_operation");
+        save(author, service, 0, "invalid", List.of(tool), 422);
+        tool.put("operation", DemoInventory.OPERATION);
+        ((ObjectNode) tool.get("inputSchema")).put("$ref", "#/unsupported");
+        save(author, service, 0, "invalid", List.of(tool), 422);
+        assertThat(data(author, "GET", MANAGE + service, null, 200).path("draftVersion").intValue()).isZero();
+    }
+
+    @Test
+    void staleGrantFormCannotRestoreRevokedAccess() throws Exception {
+        String service = slug("policy");
+        setupDraft(author, service, "guide", sampleCapabilities(false));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("TOOL", TOOL, ASSET)));
+        String path = MANAGE + service + "/grants/" + agent.slug();
+        long epoch = data(author, "GET", path, null, 200).path("policyEpoch").longValue();
+        data(author, "PUT", path, Map.of("expectedPolicyEpoch", epoch, "connect", false, "capabilities", List.of()), 200);
+        request(port, author, "PUT", API + path, Map.of("expectedPolicyEpoch", epoch,
+                "connect", true, "capabilities", List.of(scope("TOOL", TOOL, ASSET))), 409);
+        assertThat(rpc(port, "acme", service, agent.secret(), "tools/list", Map.of()).statusCode()).isEqualTo(404);
+    }
+
+    private McpSyncClient client(String tenant, String service, String key) {
+        var transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + port)
+                .endpoint(endpoint(tenant, service))
+                .supportedProtocolVersions(List.of(VERSION))
+                .httpRequestCustomizer((builder, method, uri, body, context) -> builder.header("Authorization", "Bearer " + key))
+                .build();
+        return McpClient.sync(transport).requestTimeout(Duration.ofSeconds(10)).build();
+    }
+
+    private List<Map<String, Object>> sampleCapabilities(boolean all) {
+        Map<String, Object> resource = Map.of("kind", "RESOURCE", "key", RESOURCE, "title", "巡检指南", "text", "fixture");
+        if (!all) {
+            return List.of(tool(TOOL), resource);
+        }
+        return List.of(tool(TOOL), resource, Map.of("kind", "TEMPLATE", "key", TEMPLATE, "title", "资产模板",
+                "operation", DemoInventory.OPERATION, "outputSchema", OUTPUT, "sampleAsset", ASSET),
+                Map.of("kind", "PROMPT", "key", PROMPT, "title", "巡检报告", "message", "请巡检${asset_group}",
+                        "arguments", List.of(Map.of("name", "asset_group", "description", "组名", "required", true))));
+    }
+
+    private Map<String, Object> tool(String name) {
+        return Map.of("kind", "TOOL", "key", name, "title", "磁盘查询", "operation", DemoInventory.OPERATION,
+                "inputSchema", INPUT, "outputSchema", OUTPUT, "sampleArguments", Map.of("asset_id", ASSET));
+    }
+
+    private void setupDraft(String operator, String service, String text, List<?> capabilities) throws Exception {
+        data(operator, "POST", "/services", Map.of("slug", service, "name", "巡检服务"), 201);
+        save(operator, service, 0, text, capabilities, 200);
+    }
+
+    private void save(String operator, String service, int version, String text, List<?> capabilities, int status) throws Exception {
+        var draft = capabilities.stream().map(capability -> {
+            ObjectNode entry = mapper.valueToTree(capability);
+            if ("RESOURCE".equals(entry.path("kind").asText())) {
+                entry.put("text", text);
+            }
+            return entry;
+        }).toList();
+        request(port, operator, "PUT", API + MANAGE + service + "/draft", Map.of("expectedDraftVersion", version,
+                "draft", Map.of("name", "资产巡检", "description", "虚拟资产", "instructions", "只读巡检", "capabilities", draft)), status);
+    }
+
+    private JsonNode publish(String writer, String approver, String service, String version, int draft, long epoch) throws Exception {
+        JsonNode candidate = freeze(writer, service, version, draft, epoch);
+        review(approver, service, candidate);
+        data(writer, "POST", releasePath(service, candidate) + "/activate", activation(candidate, epoch), 200);
+        return candidate;
+    }
+
+    private JsonNode freeze(String writer, String service, String version, int draft, long epoch) throws Exception {
+        JsonNode report = data(writer, "POST", MANAGE + service + "/tests", Map.of("expectedDraftVersion", draft), 201);
+        assertThat(report.path("passed").asBoolean()).isTrue();
+        return data(writer, "POST", MANAGE + service + "/releases", freezeForm(version, draft, epoch, report), 201);
+    }
+
+    private Map<String, Object> freezeForm(String version, int draft, long epoch, JsonNode report) {
+        return Map.of("version", version, "expectedDraftVersion", draft, "expectedEpoch", epoch,
+                "reportId", report.path("id").asText(), "summary", "Publish the verified read-only fixture");
+    }
+
+    private void review(String approver, String service, JsonNode release) throws Exception {
+        data(approver, "POST", releasePath(service, release) + "/review", reviewForm(release), 200);
+    }
+
+    private Map<String, Object> reviewForm(JsonNode release) {
+        return Map.of("manifestHash", release.path("manifestHash").asText(), "approve", true, "note", "Fixture evidence verified");
+    }
+
+    private Map<String, Object> activation(JsonNode release, long epoch) {
+        return Map.of("manifestHash", release.path("manifestHash").asText(), "expectedEpoch", epoch);
+    }
+
+    private String releasePath(String service, JsonNode release) {
+        return MANAGE + service + "/releases/" + release.path("id").asText();
+    }
+
+    private record Agent(String slug, String keyId, String secret) {}
+
+    private Agent agent(String operator) throws Exception {
+        String slug = slug("agent");
+        data(operator, "POST", "/subjects", Map.of("slug", slug, "name", "Fixture agent"), 201);
+        JsonNode key = data(operator, "POST", "/subjects/" + slug + "/api-keys", Map.of("days", 1), 201);
+        return new Agent(slug, key.path("id").asText(), key.path("secret").asText());
+    }
+
+    private Map<String, Object> scope(String kind, String key, String... assets) {
+        return Map.of("kind", kind, "key", key, "discover", true, "use", true, "allowedAssets", List.of(assets));
+    }
+
+    private void grant(String operator, String service, Agent agent, List<?> scopes) throws Exception {
+        String path = MANAGE + service + "/grants/" + agent.slug();
+        long epoch = data(operator, "GET", path, null, 200).path("policyEpoch").longValue();
+        data(operator, "PUT", path, Map.of("expectedPolicyEpoch", epoch, "connect", true, "capabilities", scopes), 200);
+    }
+
+    private String resource(int listener, String tenant, String service, String key) throws Exception {
+        return rpcResult(listener, tenant, service, key, "resources/read", Map.of("uri", RESOURCE))
+                .path("contents").get(0).path("text").asText();
+    }
+
+    private JsonNode call(int listener, String tenant, String service, String key, String tool, Map<String, ?> arguments) throws Exception {
+        return rpcResult(listener, tenant, service, key, "tools/call", Map.of("name", tool, "arguments", arguments));
+    }
+
+    private JsonNode rpcResult(int listener, String tenant, String service, String key, String method, Map<String, ?> params) throws Exception {
+        var response = rpc(listener, tenant, service, key, method, params);
+        assertThat(response.statusCode()).as(method + ": " + response.body()).isEqualTo(200);
+        JsonNode message = json(response);
+        assertThat(message.has("result")).as(method + ": " + message).isTrue();
+        return message.get("result");
+    }
+
+    private HttpResponse<String> rpc(int listener, String tenant, String service, String key, String method, Map<String, ?> params) throws Exception {
+        return send(listener, key, "POST", endpoint(tenant, service), Map.of("jsonrpc", "2.0", "id", 1, "method", method, "params", params),
+                Map.of("Accept", "application/json, text/event-stream", "MCP-Protocol-Version", VERSION));
+    }
+
+    private static String endpoint(String tenant, String service) {
+        return "/mcp/" + tenant + "/" + service + "/legacy";
+    }
+
+    private JsonNode data(String key, String method, String url, Object body, int status) throws Exception {
+        return json(request(port, key, method, API + url, body, status)).path("data");
+    }
+
+    private HttpResponse<String> request(int listener, String key, String method, String url, Object body, int status) throws Exception {
+        var response = send(listener, key, method, url, body, Map.of());
+        assertThat(response.statusCode()).as(method + " " + url + ", response code " + safeCode(response)).isEqualTo(status);
+        return response;
+    }
+
+    private HttpResponse<String> send(int listener, String key, String method, String url, Object body,
+                                      Map<String, String> headers) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + listener + url)).timeout(Duration.ofSeconds(10));
+        if (key != null) {
+            request.header("Authorization", "Bearer " + key);
+        }
+        headers.forEach(request::header);
+        if (body != null) {
+            request.header("Content-Type", "application/json");
+        }
+        return HTTP.send(request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private JsonNode json(HttpResponse<String> response) throws Exception {
+        return mapper.readTree(response.body());
+    }
+
+    private String safeCode(HttpResponse<String> response) {
+        try {
+            return json(response).path("code").asText();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String slug(String prefix) {
+        return prefix + "-" + UUID.randomUUID().toString().substring(0, 10);
+    }
+
+    private static String secret(TenantSeed[] tenants, String tenant, String subject) {
+        return Arrays.stream(tenants).filter(seed -> seed.slug().equals(tenant)).findFirst().orElseThrow()
+                .operators().stream().filter(seed -> seed.slug().equals(subject)).findFirst().orElseThrow().secret();
+    }
+}

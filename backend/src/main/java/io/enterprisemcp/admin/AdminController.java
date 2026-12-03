@@ -1,0 +1,223 @@
+package io.enterprisemcp.admin;
+
+import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.Models.*;
+import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.OperationCatalog;
+import io.enterprisemcp.security.RequestGuard;
+import io.enterprisemcp.store.PublisherStore;
+import jakarta.servlet.http.HttpServletRequest;
+import java.util.List;
+import java.util.function.Function;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/admin/v1")
+public class AdminController {
+    private final PublisherAdmin admin;
+    private final PublisherStore store;
+    private final OperationCatalog catalog;
+
+    public AdminController(PublisherAdmin admin, PublisherStore store, OperationCatalog catalog) {
+        this.admin = admin;
+        this.store = store;
+        this.catalog = catalog;
+    }
+
+    record Envelope(Object data, String requestId) {}
+    record CreateService(String slug, String name, String description) {}
+    record SaveDraft(Long expectedDraftVersion, Draft draft) {}
+    record TestDraft(Long expectedDraftVersion) {}
+    record Freeze(String version, Long expectedDraftVersion, Long expectedEpoch, String reportId, String summary) {}
+    record Review(String manifestHash, Boolean approve, String note) {}
+    record Activate(String manifestHash, Long expectedEpoch) {}
+    record Rollback(String releaseId, Long expectedEpoch, String reason) {}
+    record Suspend(Boolean suspended, String reason) {}
+    record CreateAgent(String slug, String name) {}
+    record IssueKey(int days) {}
+    record SetAccess(Long expectedPolicyEpoch, boolean connect, List<Scope> capabilities) {}
+
+    @GetMapping("/session")
+    Envelope session(HttpServletRequest request) {
+        return answer(request, actor(request));
+    }
+
+    @GetMapping("/services")
+    Envelope services(HttpServletRequest request, @RequestParam(defaultValue = "") String after,
+                      @RequestParam(defaultValue = "50") int limit) {
+        cursor(after, Checks::slug);
+        return answer(request, page(store.services(tenant(request), after, count(limit) + 1), limit, ServiceSummary::slug));
+    }
+
+    @PostMapping("/services")
+    @ResponseStatus(HttpStatus.CREATED)
+    Envelope create(HttpServletRequest request, @RequestBody CreateService form) {
+        return answer(request, admin.create(context(request), form.slug(), form.name(), form.description()));
+    }
+
+    @GetMapping("/services/{slug}")
+    Envelope service(HttpServletRequest request, @PathVariable String slug) {
+        return answer(request, store.service(tenant(request), slug));
+    }
+
+    @PutMapping("/services/{slug}/draft")
+    Envelope draft(HttpServletRequest request, @PathVariable String slug, @RequestBody SaveDraft form) {
+        return answer(request, admin.save(context(request), slug, form.expectedDraftVersion(), form.draft()));
+    }
+
+    @PostMapping("/services/{slug}/tests")
+    @ResponseStatus(HttpStatus.CREATED)
+    Envelope test(HttpServletRequest request, @PathVariable String slug, @RequestBody TestDraft form) {
+        return answer(request, admin.test(context(request), slug, form.expectedDraftVersion()));
+    }
+
+    @GetMapping("/services/{slug}/tests/latest")
+    Envelope latestTest(HttpServletRequest request, @PathVariable String slug) {
+        String tenant = tenant(request);
+        return answer(request, store.latestReport(tenant, slug, store.service(tenant, slug).draftVersion()));
+    }
+
+    @GetMapping("/services/{slug}/tests/{id}")
+    Envelope testReport(HttpServletRequest request, @PathVariable String slug, @PathVariable String id) {
+        return answer(request, store.report(tenant(request), slug, id));
+    }
+
+    @GetMapping("/operations")
+    Envelope operations(HttpServletRequest request) {
+        return answer(request, catalog.visible(tenant(request)));
+    }
+
+    @GetMapping("/services/{slug}/releases")
+    Envelope releases(HttpServletRequest request, @PathVariable String slug, @RequestParam(defaultValue = "50") int limit) {
+        store.service(tenant(request), slug);
+        return answer(request, store.releases(tenant(request), slug, count(limit)));
+    }
+
+    @GetMapping("/services/{slug}/releases/{id}")
+    Envelope release(HttpServletRequest request, @PathVariable String slug, @PathVariable String id) {
+        return answer(request, store.frozen(tenant(request), slug, id));
+    }
+
+    @PostMapping("/services/{slug}/releases")
+    @ResponseStatus(HttpStatus.CREATED)
+    Envelope freeze(HttpServletRequest request, @PathVariable String slug, @RequestBody Freeze form) {
+        return answer(request, admin.candidate(context(request), slug, form.version(), form.expectedDraftVersion(),
+                form.expectedEpoch(), form.reportId(), form.summary()));
+    }
+
+    @PostMapping("/services/{slug}/releases/{id}/review")
+    Envelope review(HttpServletRequest request, @PathVariable String slug, @PathVariable String id, @RequestBody Review form) {
+        Checks.demand(form.approve() != null, "The review decision is required.");
+        return answer(request, admin.review(context(request), slug, id, form.manifestHash(), form.approve(), form.note()));
+    }
+
+    @PostMapping("/services/{slug}/releases/{id}/activate")
+    Envelope activate(HttpServletRequest request, @PathVariable String slug, @PathVariable String id, @RequestBody Activate form) {
+        return answer(request, admin.activate(context(request), slug, id, form.manifestHash(), form.expectedEpoch()));
+    }
+
+    @PostMapping("/services/{slug}/rollback")
+    Envelope rollback(HttpServletRequest request, @PathVariable String slug, @RequestBody Rollback form) {
+        Checks.demand(Checks.uuid(form.releaseId()), "A release ID is required.");
+        return answer(request, admin.rollback(context(request), slug, form.releaseId(), form.expectedEpoch(), form.reason()));
+    }
+
+    @PutMapping("/services/{slug}/suspension")
+    Envelope suspend(HttpServletRequest request, @PathVariable String slug, @RequestBody Suspend form) {
+        Checks.demand(form.suspended() != null, "The suspended state is required.");
+        return answer(request, admin.setSuspended(context(request), slug, form.suspended(), form.reason()));
+    }
+
+    @GetMapping("/subjects")
+    Envelope subjects(HttpServletRequest request, @RequestParam(defaultValue = "") String after,
+                      @RequestParam(defaultValue = "50") int limit) {
+        cursor(after, Checks::slug);
+        return answer(request, page(store.subjects(tenant(request), after, count(limit) + 1), limit, Subject::slug));
+    }
+
+    @PostMapping("/subjects")
+    @ResponseStatus(HttpStatus.CREATED)
+    Envelope agent(HttpServletRequest request, @RequestBody CreateAgent form) {
+        return answer(request, admin.createAgent(context(request), form.slug(), form.name()));
+    }
+
+    @GetMapping("/subjects/{slug}/api-keys")
+    Envelope keys(HttpServletRequest request, @PathVariable String slug, @RequestParam(defaultValue = "") String after,
+                  @RequestParam(defaultValue = "50") int limit) {
+        actor(request).require(Role.AUTHOR);
+        cursor(after, value -> value.matches("[0-9a-f]{32}"));
+        if (store.subject(tenant(request), slug).role() != Role.AGENT) {
+            throw Problem.missing();
+        }
+        return answer(request, page(store.keys(tenant(request), slug, after, count(limit) + 1), limit, KeyInfo::id));
+    }
+
+    @PostMapping("/subjects/{slug}/api-keys")
+    @ResponseStatus(HttpStatus.CREATED)
+    Envelope issue(HttpServletRequest request, @PathVariable String slug, @RequestBody IssueKey form) {
+        return answer(request, admin.issue(context(request), slug, form.days()));
+    }
+
+    @PostMapping("/api-keys/{id}/revoke")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void revoke(HttpServletRequest request, @PathVariable String id) {
+        admin.revoke(context(request), id);
+    }
+
+    @GetMapping("/services/{slug}/grants/{subject}")
+    Envelope access(HttpServletRequest request, @PathVariable String slug, @PathVariable String subject) {
+        return answer(request, admin.access(context(request), slug, subject));
+    }
+
+    @PutMapping("/services/{slug}/grants/{subject}")
+    Envelope access(HttpServletRequest request, @PathVariable String slug, @PathVariable String subject,
+                    @RequestBody SetAccess form) {
+        return answer(request, admin.replaceAccess(context(request), slug, subject, form.expectedPolicyEpoch(),
+                new Access(form.connect(), form.capabilities())));
+    }
+
+    @GetMapping("/audit")
+    Envelope audit(HttpServletRequest request, @RequestParam(required = false) String service,
+                   @RequestParam(defaultValue = "9223372036854775807") long before,
+                   @RequestParam(defaultValue = "50") int limit) {
+        if (service != null) {
+            Checks.demand(Checks.slug(service), "Invalid service filter.");
+        }
+        Checks.demand(before > 0, "Invalid audit cursor.");
+        return answer(request, page(store.auditEvents(tenant(request), service, before, count(limit) + 1), limit, AuditEvent::id));
+    }
+
+    private static <T> Page<T> page(List<T> rows, int limit, Function<T, String> key) {
+        return rows.size() > limit ? new Page<>(rows.subList(0, limit), key.apply(rows.get(limit - 1))) : new Page<>(rows, null);
+    }
+
+    private static int count(int limit) {
+        Checks.demand(limit >= 1 && limit <= 100, "Limit must be between 1 and 100.");
+        return limit;
+    }
+
+    private static void cursor(String value, java.util.function.Predicate<String> valid) {
+        Checks.demand(value.isEmpty() || valid.test(value), "Invalid management cursor.");
+    }
+
+    private static Envelope answer(HttpServletRequest request, Object data) {
+        return new Envelope(data, context(request).requestId());
+    }
+
+    private static Actor actor(HttpServletRequest request) {
+        return context(request).actor();
+    }
+
+    private static String tenant(HttpServletRequest request) {
+        return actor(request).tenant();
+    }
+
+    private static RequestContext context(HttpServletRequest request) {
+        RequestContext context = (RequestContext) request.getAttribute(RequestGuard.CONTEXT);
+        if (context == null) {
+            throw new Problem(401, "UNAUTHORIZED", "A valid API key is required.");
+        }
+        return context;
+    }
+}

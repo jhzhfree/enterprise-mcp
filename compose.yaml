@@ -1,0 +1,19 @@
+services:
+  database:
+    image: mysql:8.4@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
+    environment:
+      MYSQL_DATABASE: emp
+      MYSQL_USER: emp
+      MYSQL_PASSWORD: ${EMP_DB_PASSWORD:?generate local configuration first}
+      MYSQL_ROOT_PASSWORD: ${EMP_DB_ROOT_PASSWORD:?generate local configuration first}
+    ports:
+      - "127.0.0.1:${EMP_DB_PORT:-33306}:3306"
+    healthcheck:
+      test: ["CMD-SHELL", "mysql --user=$$MYSQL_USER --password=$$MYSQL_PASSWORD --host=127.0.0.1 --database=emp --execute='SELECT 1' >/dev/null 2>&1"]
+      interval: 2s
+      timeout: 4s
+      retries: 40
+    volumes:
+      - publisher-data:/var/lib/mysql
+volumes:
+  publisher-data:

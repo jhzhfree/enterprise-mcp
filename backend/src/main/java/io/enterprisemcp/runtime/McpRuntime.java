@@ -1,0 +1,167 @@
+package io.enterprisemcp.runtime;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.Models.*;
+import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.RuntimeSnapshot.View;
+import io.enterprisemcp.store.PublisherStore;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import org.springframework.stereotype.Component;
+
+@Component
+public class McpRuntime {
+    private static final int PAGE_SIZE = 50;
+    private final RuntimeSnapshot snapshots;
+    private final PublisherStore store;
+    private final CapabilityContracts contracts;
+    private final OperationCatalog catalog;
+    private final RestExecutor rest;
+    private final Cursors cursors;
+
+    public record ResourceValue(String uri, String mimeType, String text) {}
+
+    public McpRuntime(RuntimeSnapshot snapshots, PublisherStore store, CapabilityContracts contracts,
+                      OperationCatalog catalog, RestExecutor rest, Cursors cursors) {
+        this.snapshots = snapshots;
+        this.store = store;
+        this.contracts = contracts;
+        this.catalog = catalog;
+        this.rest = rest;
+        this.cursors = cursors;
+    }
+
+    public View open(RequestContext request, String tenant, String slug, String action) {
+        try {
+            return snapshots.open(request, tenant, slug);
+        } catch (Problem e) {
+            String localSlug = request.actor().tenant().equals(tenant) && Checks.slug(slug) ? slug : null;
+            store.audit(request, localSlug, null, action, "", "DENIED", 0);
+            throw e;
+        }
+    }
+
+    public void connected(View view) {
+        audit(view, "MCP_CONNECT", "", "OK", System.nanoTime());
+    }
+
+    public Page<Capability> discover(View view, Kind kind, String cursor) {
+        long start = System.nanoTime();
+        try {
+            List<Capability> visible = view.draft().capabilities().stream()
+                    .filter(capability -> capability.kind() == kind && visible(view, capability))
+                    .sorted(Comparator.comparing(Capability::key))
+                    .toList();
+            int offset = cursors.decode(view, kind, cursor);
+            if (offset > visible.size()) {
+                throw new Problem(422, "INVALID_CURSOR", "The discovery cursor is invalid or stale. Restart discovery.");
+            }
+            int end = Math.min(visible.size(), offset + PAGE_SIZE);
+            String next = end < visible.size() ? cursors.encode(view, kind, end) : null;
+            audit(view, "MCP_LIST", kind.name(), "OK", start);
+            return new Page<>(visible.subList(offset, end), next);
+        } catch (Problem e) {
+            audit(view, "MCP_LIST", kind.name(), e.code(), start);
+            throw e;
+        }
+    }
+
+    public JsonNode call(View view, String name, JsonNode arguments) {
+        long start = System.nanoTime();
+        String target = "";
+        try {
+            Tool tool = (Tool) resolve(view, Kind.TOOL, name);
+            Scope scope = requireUse(view, tool);
+            target = tool.key();
+            JsonNode normalized = Contracts.normalize(tool.inputSchema(), arguments);
+            requireAsset(scope, normalized.path("asset_id").textValue());
+            audit(view, "MCP_CALL", target, "STARTED", start);
+            JsonNode result = rest.execute(catalog.find(view.tenant(), tool.operation()), view.actor(), normalized, tool.outputSchema());
+            audit(view, "MCP_CALL", target, "OK", start);
+            return result;
+        } catch (Problem e) {
+            audit(view, "MCP_CALL", target, e.code(), start);
+            throw e;
+        }
+    }
+
+    public ResourceValue read(View view, String uri) {
+        long start = System.nanoTime();
+        String target = "";
+        try {
+            for (Capability capability : view.draft().capabilities()) {
+                if (capability instanceof Resource resource && resource.key().equals(uri)) {
+                    requireUse(view, resource);
+                    target = resource.key();
+                    audit(view, "MCP_READ", target, "OK", start);
+                    return new ResourceValue(uri, "text/plain", resource.text());
+                }
+                if (capability instanceof Template template) {
+                    String asset = CapabilityContracts.assetFrom(template, uri);
+                    if (asset != null) {
+                        requireAsset(requireUse(view, template), asset);
+                        target = template.key();
+                        audit(view, "MCP_READ", target, "STARTED", start);
+                        JsonNode result = rest.execute(catalog.find(view.tenant(), template.operation()), view.actor(),
+                                CapabilityContracts.assetArguments(asset), template.outputSchema());
+                        audit(view, "MCP_READ", target, "OK", start);
+                        return new ResourceValue(uri, "application/json", result.toString());
+                    }
+                }
+            }
+            throw Problem.unavailable();
+        } catch (Problem e) {
+            audit(view, "MCP_READ", target, e.code(), start);
+            throw e;
+        }
+    }
+
+    public String prompt(View view, String name, Map<String, String> arguments) {
+        long start = System.nanoTime();
+        String target = "";
+        try {
+            Prompt prompt = (Prompt) resolve(view, Kind.PROMPT, name);
+            requireUse(view, prompt);
+            target = prompt.key();
+            String result = CapabilityContracts.render(prompt, arguments);
+            audit(view, "MCP_PROMPT", target, "OK", start);
+            return result;
+        } catch (Problem e) {
+            audit(view, "MCP_PROMPT", target, e.code(), start);
+            throw e;
+        }
+    }
+
+    private Capability resolve(View view, Kind kind, String name) {
+        return view.draft().capabilities().stream()
+                .filter(capability -> capability.kind() == kind && capability.key().equals(name))
+                .findFirst().orElseThrow(Problem::unavailable);
+    }
+
+    private boolean visible(View view, Capability capability) {
+        Scope scope = view.scopes().get(new CapabilityRef(capability.kind(), capability.key()));
+        return scope != null && scope.discover() && contracts.operationAvailable(view.tenant(), view.frozen().manifest(), capability);
+    }
+
+    private Scope requireUse(View view, Capability capability) {
+        Scope scope = view.scopes().get(new CapabilityRef(capability.kind(), capability.key()));
+        if (scope == null || !scope.use() || !contracts.operationAvailable(view.tenant(), view.frozen().manifest(), capability)) {
+            throw Problem.unavailable();
+        }
+        return scope;
+    }
+
+    private void requireAsset(Scope scope, String asset) {
+        if (!Checks.asset(asset) || !scope.allowedAssets().contains(asset)) {
+            throw new Problem(404, "ASSET_UNAVAILABLE", "The requested asset is unavailable.");
+        }
+    }
+
+    private void audit(View view, String action, String target, String result, long start) {
+        store.audit(view.request(), view.slug(), view.releaseId(), action, target, result,
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+    }
+}

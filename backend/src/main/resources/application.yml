@@ -1,0 +1,41 @@
+server:
+  address: ${EMP_BIND:127.0.0.1}
+  port: ${EMP_PORT:3000}
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+  tomcat:
+    connection-timeout: 10s
+    max-swallow-size: 1024KB
+    threads:
+      max: 64
+spring:
+  application:
+    name: enterprise-mcp
+  datasource:
+    url: ${EMP_DB_URL}
+    username: ${EMP_DB_USER}
+    password: ${EMP_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 16
+      connection-timeout: 2000
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  flyway:
+    clean-disabled: true
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+        add-additional-paths: true
+      group:
+        readiness:
+          include: readinessState,db
