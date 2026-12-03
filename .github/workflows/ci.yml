@@ -56,7 +56,7 @@ jobs:
           log="$(mktemp)"
           if ! ./scripts/verify-release >"$log" 2>&1; then
             tail -120 "$log"
-            diagnostic="$(grep -E '(^Production verification failed|^Error:|\[ERROR\]|TimeoutError|ERROR .*startup|returned HTTP|curl:|ERROR:|failed to |Timed out)' "$log" | tail -8 | cut -c1-350 || true)"
+            diagnostic="$(grep -E '(^Production verification failed|^[[:alnum:]_.]*(Error|Exception):|\[ERROR\]|ERROR .*startup|returned HTTP|curl:|ERROR:|failed to |Timed out)' "$log" | tail -8 | cut -c1-350 || true)"
             diagnostic="${diagnostic//%/%25}"
             diagnostic="${diagnostic//$'\n'/%0A}"
             diagnostic="${diagnostic//$'\r'/%0D}"
@@ -70,7 +70,7 @@ jobs:
         run: ./scripts/package-release "$RUNNER_TEMP/publisher-release"
       - name: Install vulnerability scanner
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: aquasecurity/setup-trivy@v0.3.1
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
           version: v0.77.0
       - name: Scan packaged runtime

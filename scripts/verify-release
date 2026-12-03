@@ -63,9 +63,17 @@ tls_cert() {
     mkdir -m 0755 "$directory"
     openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$subject" \
         -keyout "$directory/tls.key" -out "$emp_run/$subject.csr" 2>/dev/null
-    printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$san" >"$emp_run/$subject.ext"
+    cat >"$emp_run/$subject.ext" <<EOF
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid:always
+subjectAltName=$san
+EOF
     openssl x509 -req -in "$emp_run/$subject.csr" -CA "$emp_ca" -CAkey "$emp_run/ca.key" -CAcreateserial \
         -out "$directory/tls.crt" -days 1 -extfile "$emp_run/$subject.ext" 2>/dev/null
+    openssl verify -x509_strict -CAfile "$emp_ca" -purpose sslserver "$directory/tls.crt" >/dev/null
     chmod 0444 "$directory/tls.key" "$directory/tls.crt"
 }
 start_mysql() {
@@ -102,6 +110,8 @@ python3 scripts/local-config.py "$emp_run"
 source "$emp_run/database.env"
 export MYSQL_DATABASE=emp MYSQL_USER=emp MYSQL_PASSWORD="$EMP_DB_PASSWORD" MYSQL_ROOT_PASSWORD="$EMP_DB_ROOT_PASSWORD"
 openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes -subj '/CN=EMP isolated release test CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'subjectKeyIdentifier=hash' \
     -keyout "$emp_run/ca.key" -out "$emp_ca" 2>/dev/null
 tls_cert "$emp_run/app-tls" localhost 'DNS:localhost,IP:127.0.0.1'
 tls_cert "$emp_run/db-tls" database 'DNS:database,DNS:restored-database,IP:127.0.0.1'
