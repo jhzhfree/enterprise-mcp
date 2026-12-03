@@ -15,7 +15,23 @@ emp_arch="$(docker version --format '{{.Server.Arch}}')"
 emp_image="enterprise-mcp:$emp_version"
 docker build --build-arg "APP_VERSION=$emp_version" --build-arg "APP_REVISION=$emp_revision" -t "$emp_image" .
 mvn -B -ntp -f backend/pom.xml org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom
-npm --prefix frontend sbom --omit=dev --package-lock-only --sbom-format=cyclonedx --sbom-type=application >"$emp_out/console.cdx.json"
+npm --prefix frontend sbom --package-lock-only --sbom-format=cyclonedx --sbom-type=application >"$emp_out/console.cdx.json"
+python3 - "$emp_out/console.cdx.json" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+lock = json.loads(Path("frontend/package-lock.json").read_text())
+bill = json.loads(Path(sys.argv[1]).read_text())
+packages = {(package.get("name") or path.rsplit("node_modules/", 1)[-1], package["version"])
+            for path, package in lock["packages"].items() if path and package.get("version")}
+components = {(item["name"], item["version"]) for item in bill["components"]}
+missing = packages - components
+if missing:
+    absent = ", ".join(f"{name}@{version}" for name, version in sorted(missing))
+    raise SystemExit("Frontend SBOM is missing locked packages: " + absent)
+print(f"Frontend SBOM accounts for all {len(packages)} locked packages.")
+PYTHON
 cp backend/target/bom.json "$emp_out/backend.cdx.json"
 cp backend/target/enterprise-mcp.jar "$emp_out/enterprise-mcp-$emp_version.jar"
 tar -czf "$emp_out/enterprise-mcp-deployment-$emp_version.tar.gz" deploy docs README.md

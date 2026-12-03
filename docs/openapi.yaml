@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Enterprise MCP Publisher 管理 API
-  version: 1.0.0
+  version: 1.0.1
   description: 租户由经过认证的管理身份确定。认证支持配置启用的 API Key 或企业 OAuth 访问令牌。MCP 运行端点遵循独立的 MCP 线协议。
 servers:
 - url: /api/admin/v1

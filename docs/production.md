@@ -6,12 +6,12 @@
 
 ```sh
 sha256sum --check SHA256SUMS
-docker load -i enterprise-mcp-image-linux-amd64-1.0.0.tar.gz
-tar -xzf enterprise-mcp-deployment-1.0.0.tar.gz
+docker load -i enterprise-mcp-image-linux-amd64-1.0.1.tar.gz
+tar -xzf enterprise-mcp-deployment-1.0.1.tar.gz
 cp deploy/publisher.env.example publisher.env
 ```
 
-`BUILD-METADATA` 记录构建版本、Git 提交和镜像标识。资源假定已有 MySQL 8.4、受信任的证书和目标私有网络。镜像以 UID/GID `10001:10001` 运行。部署时给该用户对配置与密钥文件的最小读权限，目录以只读方式挂载。
+`BUILD-METADATA` 记录构建版本、Git 提交和镜像标识。前端 SBOM 保留所有锁定的构建与运行依赖，包括平台可选包。资源假定已有 MySQL 8.4、受信任的证书和目标私有网络。镜像以 UID/GID `10001:10001` 运行。部署时给该用户对配置与密钥文件的最小读权限，目录以只读方式挂载。
 
 ## 配置并启动
 

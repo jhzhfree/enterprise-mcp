@@ -48,7 +48,7 @@ public class ModernController {
     public ModernController(ObjectMapper mapper, McpRuntime runtime, Credentials credentials) {
         var sdkMapper = new JacksonMcpJsonMapper(mapper);
         server = McpServer.builder().jsonMapper(sdkMapper)
-                .serverInfo(McpSchema.Implementation.builder("enterprise-mcp", "1.0.0").build())
+                .serverInfo(McpSchema.Implementation.builder("enterprise-mcp", "1.0.1").build())
                 .requestStateCodec(HmacRequestStateCodec.builder().jsonMapper(sdkMapper)
                         .key(credentials.digest("modern-state", "enterprise-mcp")).build())
                 .feature(new ModernCapabilities(mapper, runtime)).discoverCache(0, McpSchema.CacheScope.PRIVATE).build();

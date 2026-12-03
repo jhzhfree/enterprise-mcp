@@ -1,4 +1,4 @@
-# V1.0.0 发布验收记录
+# V1.0.1 发布验收记录
 
 验证日期为 2026-12-03 UTC。环境使用 OpenJDK 21、Spring Boot 4.1.3、Tomcat 11.0.29、MCP Java SDK 2.2.0、MySQL 8.4.13、Node 24 和 Chromium 156。生产容器基于按摘要固定的 Eclipse Temurin Ubuntu Noble 镜像。
 
@@ -13,7 +13,7 @@
 | 原版迁移 | 从 `8ba8ab12497a036a2413f702c4285f4a274dffc1` 真实启动 V0.1，迁移 V3 和 V4 后继续用原凭证读取原快照与 REST 结果 |
 | 容器和 TLS | HTTPS 主入口及 MySQL `VERIFY_IDENTITY` 正常。生产容器以 UID/GID `10001` 和只读根文件系统启动。Prometheus 可在独立管理端读取 |
 | 故障和恢复 | 停止隔离 MySQL 时 `livez` 仍通过，`readyz` 及新 MCP 调用返回 503。数据库恢复后重新就绪。逻辑备份恢复到另一数据库后成功读取相同发布、Agent 授权、资源及激活审计 |
-| 契约和依赖 | OpenAPI 3.1 校验通过。npm audit 返回 0 个已知漏洞。Trivy 0.77.0 在 Java 运行时 SBOM 和应用镜像 OS 包扫描中未报告 HIGH 或 CRITICAL |
+| 契约和依赖 | OpenAPI 3.1 校验通过。npm audit 返回 0 个已知漏洞。前端 SBOM 覆盖锁文件中全部 106 个依赖。Trivy 0.77.0 在 Java 运行时 SBOM 和应用镜像 OS 包扫描中未报告 HIGH 或 CRITICAL |
 
 ## 双实例容量测量
 
@@ -23,7 +23,7 @@
 | 请求 | 6,000 |
 | 吞吐 | 99.99 请求/秒 |
 | 错误 | 0 |
-| P50 / P95 / P99 | 4.70 / 15.31 / 43.05 ms |
+| P50 / P95 / P99 | 5.08 / 24.23 / 63.11 ms |
 
 两个生产配置的应用容器共用一套通过 TLS 连接的 MySQL。负载为两个实例间交替发送的 HTTPS Legacy `resources/read`，每次执行认证、活动发布及授权查询和审计写入。客户端持续重用有效 TLS 连接，统计完整请求往返。运行环境 CPU 配额为 4 核。上述数据适用于本次短时模拟读取，目标环境的 30 分钟容量、真实业务时延、可用性与灾备 RPO/RTO 需按生产拓扑验收。
 
