@@ -16,13 +16,25 @@ emp_image="enterprise-mcp:$emp_version"
 docker build --build-arg "APP_VERSION=$emp_version" --build-arg "APP_REVISION=$emp_revision" -t "$emp_image" .
 mvn -B -ntp -f backend/pom.xml org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom
 npm --prefix frontend sbom --package-lock-only --sbom-format=cyclonedx --sbom-type=application >"$emp_out/console.cdx.json"
-python3 - "$emp_out/console.cdx.json" <<'PYTHON'
+python3 - "$emp_out" <<'PYTHON'
 import json
 import sys
 from pathlib import Path
+from zipfile import ZipFile
+
+output = Path(sys.argv[1])
+backend = json.loads(Path("backend/target/bom.json").read_text())
+components = {f"{item['name']}-{item['version']}.jar" for item in backend["components"]}
+with ZipFile("backend/target/enterprise-mcp.jar") as jar:
+    libraries = {Path(path).name for path in jar.namelist()
+                 if path.startswith("BOOT-INF/lib/") and path.endswith(".jar")}
+missing = libraries - components
+if missing:
+    raise SystemExit("Backend SBOM is missing packaged libraries: " + ", ".join(sorted(missing)))
+print(f"Backend SBOM accounts for all {len(libraries)} packaged libraries.")
 
 lock = json.loads(Path("frontend/package-lock.json").read_text())
-bill = json.loads(Path(sys.argv[1]).read_text())
+bill = json.loads((output / "console.cdx.json").read_text())
 packages = {(package.get("name") or path.rsplit("node_modules/", 1)[-1], package["version"])
             for path, package in lock["packages"].items() if path and package.get("version")}
 components = {(item["name"], item["version"]) for item in bill["components"]}

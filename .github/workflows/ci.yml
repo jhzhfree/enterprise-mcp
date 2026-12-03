@@ -56,7 +56,7 @@ jobs:
           log="$(mktemp)"
           if ! ./scripts/verify-release >"$log" 2>&1; then
             tail -120 "$log"
-            diagnostic="$(grep -E '(^Error:|\[ERROR\]|TimeoutError|ERROR .*startup|returned HTTP|curl:|Playwright|ERROR:|failed to |Timed out)' "$log" | tail -8 | cut -c1-350 || true)"
+            diagnostic="$(grep -E '(^Production verification failed|^Error:|\[ERROR\]|TimeoutError|ERROR .*startup|returned HTTP|curl:|ERROR:|failed to |Timed out)' "$log" | tail -8 | cut -c1-350 || true)"
             diagnostic="${diagnostic//%/%25}"
             diagnostic="${diagnostic//$'\n'/%0A}"
             diagnostic="${diagnostic//$'\r'/%0D}"
