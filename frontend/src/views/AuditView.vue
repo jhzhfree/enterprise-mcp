@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Download, Info, RefreshCw, ScrollText } from '@lucide/vue'
-import { type Api, copyText, describeError } from '../api'
+import { type Api, copyText, describeError, downloadJson } from '../api'
 import Modal from '../components/Modal.vue'
 import { type AuditEvent, type AuditExport, type Page, timeLabel } from '../types'
 
@@ -104,14 +104,7 @@ async function exportEvents(append = false) {
   error.value = ''
   try {
     const file = await props.api<AuditExport>('/audit/export?' + params)
-    const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2) + '\n'], { type: 'application/json' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `enterprise-mcp-audit-${file.tenant}-${file.requestId}.json`
-    document.body.append(link)
-    link.click()
-    link.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+    downloadJson(`enterprise-mcp-audit-${file.tenant}-${file.requestId}.json`, file)
     exportNext.value = file.nextCursor
     exportStatus.value = `已导出 ${file.items.length} 条审计事件。${file.nextCursor ? '还有更早的匹配事件。' : ''}`
   } catch (failure) {

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ArrowLeft, CheckCircle2, ClipboardCheck, Copy, FilePenLine, GitCommitHorizontal, Link, Plug, Radio, ShieldCheck } from '@lucide/vue'
 import { type Api, copyText, describeError } from '../api'
-import { type Actor, type Capability, type Features, type FrozenRelease, type Operation, type Service, type TestReport, kindNames, statusNames, timeLabel } from '../types'
+import { type Actor, type Capability, type ConnectionEndpoint, type ConnectionProfile, type FrozenRelease, type Operation, type Service, type TestReport, kindNames, statusNames, timeLabel } from '../types'
 import DraftEditor from '../components/DraftEditor.vue'
 import ReleasePanel from '../components/ReleasePanel.vue'
 import AccessPanel from '../components/AccessPanel.vue'
@@ -23,14 +23,12 @@ const tabs = [
 const selected = ref<(typeof tabs)[number]['id']>('overview')
 const service = ref<Service>()
 const operations = ref<Operation[]>([])
-const features = ref<Features>({ modern: false, publicOrigin: '' })
+const profile = ref<ConnectionProfile & { origin: string }>()
 const report = ref<TestReport | null>(null)
 const active = ref<FrozenRelease>()
 const loading = ref(true)
 const error = ref('')
 const copied = ref('')
-const endpointBase = computed(() => `${features.value.publicOrigin || location.origin}/mcp/${props.actor.tenant}/${props.slug}`)
-const endpoints = computed(() => features.value.modern ? ['legacy', 'modern'] : ['legacy'])
 const activeCapabilities = computed(() => active.value?.manifest.draft.capabilities ?? [])
 const grantCapabilities = computed(() => {
   const capabilities = new Map<string, Capability>()
@@ -44,18 +42,18 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [current, available, latest, flags] = await Promise.all([
+    const [current, available, latest, connection] = await Promise.all([
       props.api<Service>(path),
       props.api<Operation[]>('/operations'),
       props.api<TestReport | null>(path + '/tests/latest'),
-      props.api<Features>('/features'),
+      props.api<ConnectionProfile>(path + '/connection-profile'),
     ])
     const snapshot = current.activeReleaseId
       ? await props.api<FrozenRelease>(path + '/releases/' + current.activeReleaseId)
       : undefined
     service.value = current
     operations.value = available
-    features.value = flags
+    profile.value = { ...connection, origin: connection.origin ?? location.origin }
     report.value = latest
     active.value = snapshot
   } catch (failure) {
@@ -70,10 +68,11 @@ function onSaved(updated: Service) {
   report.value = null
 }
 
-async function copyEndpoint(protocol: string) {
+async function copyEndpoint(endpoint: ConnectionEndpoint) {
+  if (!profile.value) return
   try {
-    await copyText(endpointBase.value + '/' + protocol)
-    copied.value = protocol
+    await copyText(profile.value.origin + endpoint.path)
+    copied.value = endpoint.protocol
   } catch {
     copied.value = ''
   }
@@ -86,7 +85,7 @@ onMounted(load)
   <button type="button" class="back-link" @click="emit('back')"><ArrowLeft :size="16" /> MCP 服务</button>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
   <p v-if="loading && !service" class="muted">正在加载服务…</p>
-  <template v-if="service">
+  <template v-if="service && profile">
     <div class="page-heading detail-heading">
       <div>
         <div class="heading-row"><h1>{{ service.draft.name }}</h1><span class="pill" :data-state="service.status">{{ statusNames[service.status] }}</span></div>
@@ -104,15 +103,15 @@ onMounted(load)
         <div class="section-heading"><div class="stat-icon green"><Link :size="21" /></div><div><h2>连接信息</h2><p>Streamable HTTP</p></div></div>
         <dl class="detail-list">
           <div><dt>活动版本</dt><dd class="mono">{{ service.activeVersion ?? '尚未发布' }}</dd></div>
-          <div><dt>协议版本</dt><dd class="mono">2025-11-25<span v-if="features.modern"> / 2026-07-28</span></dd></div>
+          <div><dt>协议版本</dt><dd class="mono">{{ profile.endpoints.map(endpoint => endpoint.protocolVersion).join(' / ') }}</dd></div>
           <div><dt>认证方式</dt><dd>Agent 凭证</dd></div>
           <div><dt>激活序号</dt><dd>{{ service.activationEpoch }}</dd></div>
         </dl>
-        <label v-for="protocol in endpoints" :key="protocol">{{ protocol === 'legacy' ? 'Legacy MCP 端点' : 'Modern MCP 端点' }}
+        <label v-for="endpoint in profile.endpoints" :key="endpoint.protocol">{{ endpoint.protocol === 'legacy' ? 'Legacy MCP 端点' : 'Modern MCP 端点' }}
           <span class="copy-field">
-            <input readonly :value="endpointBase + '/' + protocol" />
-            <button type="button" class="icon-button" :aria-label="'复制 ' + protocol + ' 端点'" @click="copyEndpoint(protocol)">
-              <CheckCircle2 v-if="copied === protocol" :size="18" /><Copy v-else :size="18" />
+            <input readonly :value="profile.origin + endpoint.path" />
+            <button type="button" class="icon-button" :aria-label="'复制 ' + endpoint.protocol + ' 端点'" @click="copyEndpoint(endpoint)">
+              <CheckCircle2 v-if="copied === endpoint.protocol" :size="18" /><Copy v-else :size="18" />
             </button>
           </span>
         </label>
@@ -126,8 +125,8 @@ onMounted(load)
         <button type="button" class="secondary" @click="selected = 'release'">查看发布管理</button>
       </section>
     </div>
-    <IntegrationPanel v-else-if="selected === 'integration'" :slug="service.slug" :endpoint-base="endpointBase"
-      :modern="features.modern" :active="!!service.activeReleaseId && !service.suspended" />
+    <IntegrationPanel v-else-if="selected === 'integration'" :profile="profile"
+      :active="service.status === 'ACTIVE'" />
     <DraftEditor v-else-if="selected === 'draft'" :key="service.draftVersion" :api="api" :service="service" :operations="operations"
       :report="report" :can-write="actor.role === 'AUTHOR'" @saved="onSaved" @tested="report = $event" />
     <ReleasePanel v-else-if="selected === 'release'" :api="api" :actor="actor" :service="service" :report="report"

@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class OAuthAuthentication {
-    static final String MCP_SCOPE = "mcp:access";
+    public static final String MCP_SCOPE = "mcp:access";
     static final String MANAGEMENT_SCOPE = "emp:admin";
     private static final int MAX_JWT_LENGTH = 8192;
     private static final long PROOF_SECONDS = 60;

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { once } from 'node:events'
+import { parseArgs } from 'node:util'
+import { localConnection } from './profile.mjs'
 import { createTransport, maxRequestBytes, McpError } from './transport.mjs'
 
 async function* lines() {
@@ -44,7 +46,10 @@ async function relay(line, exchange) {
 }
 
 try {
-  const transport = createTransport({ endpoint: process.env.EMP_MCP_ENDPOINT, token: process.env.EMP_AGENT_KEY })
+  const { values } = parseArgs({ options: { profile: { type: 'string' }, origin: { type: 'string' } } })
+  const transport = createTransport(await localConnection({
+    profile: values.profile, origin: values.origin, protocol: values.profile === undefined ? undefined : 'legacy',
+  }))
   if (transport.mode !== 'legacy') throw new Error('The stdio relay requires a Legacy MCP endpoint.')
   for await (const line of lines()) {
     if (!line.trim()) continue

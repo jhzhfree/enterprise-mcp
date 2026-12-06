@@ -26,15 +26,17 @@ public class AdminController {
     private final OAuthAuthorities authorities;
     private final PublicEndpoints endpoints;
     private final OpenApiDrafts openApiDrafts;
+    private final ConnectionProfiles profiles;
 
     public AdminController(PublisherAdmin admin, PublisherStore store, OperationCatalog catalog, OAuthAuthorities authorities,
-                           PublicEndpoints endpoints, OpenApiDrafts openApiDrafts) {
+                           PublicEndpoints endpoints, OpenApiDrafts openApiDrafts, ConnectionProfiles profiles) {
         this.admin = admin;
         this.store = store;
         this.catalog = catalog;
         this.authorities = authorities;
         this.endpoints = endpoints;
         this.openApiDrafts = openApiDrafts;
+        this.profiles = profiles;
     }
 
     record Envelope(Object data, String requestId) {}
@@ -79,6 +81,13 @@ public class AdminController {
     @GetMapping("/services/{slug}")
     Envelope service(HttpServletRequest request, @PathVariable String slug) {
         return answer(request, store.service(tenant(request), slug));
+    }
+
+    @GetMapping("/services/{slug}/connection-profile")
+    Envelope connectionProfile(HttpServletRequest request, @PathVariable String slug) {
+        String tenant = tenant(request);
+        store.pointer(tenant, slug);
+        return answer(request, profiles.forService(tenant, slug));
     }
 
     @PutMapping("/services/{slug}/draft")

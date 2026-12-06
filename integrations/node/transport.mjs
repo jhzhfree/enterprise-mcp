@@ -1,4 +1,4 @@
-const versions = { legacy: '2025-11-25', modern: '2026-07-28' }
+export const versions = Object.freeze({ legacy: '2025-11-25', modern: '2026-07-28' })
 const namedMethods = new Map([['tools/call', 'name'], ['resources/read', 'uri'], ['prompts/get', 'name']])
 const loopback = new Set(['localhost', '127.0.0.1', '[::1]'])
 const maxResponseBytes = 4 * 1024 * 1024
@@ -10,12 +10,13 @@ export class McpError extends Error {
     this.name = 'McpError'
     this.code = code
     this.status = details.status
+    this.problemCode = details.problemCode
     this.rpcCode = details.rpcCode
     this.requestId = details.requestId
   }
 }
 
-export function createTransport({ endpoint, protocol, token, authorize, timeoutMs = 8000 } = {}) {
+export function endpointUrl(endpoint) {
   let url
   try {
     url = new URL(endpoint)
@@ -26,6 +27,11 @@ export function createTransport({ endpoint, protocol, token, authorize, timeoutM
       (url.protocol === 'http:' && loopback.has(url.hostname)))) {
     throw new TypeError('Use an HTTPS MCP endpoint without credentials, query parameters or a fragment.')
   }
+  return url
+}
+
+export function createTransport({ endpoint, protocol, token, authorize, timeoutMs = 8000 } = {}) {
+  const url = endpointUrl(endpoint)
   const mode = protocol ?? url.pathname.split('/').at(-1)
   if (!Object.hasOwn(versions, mode)) throw new TypeError('Choose a Legacy or Modern MCP endpoint.')
   const validToken = typeof token === 'string' && /^[A-Za-z0-9._~+/=-]+$/.test(token)
@@ -79,10 +85,15 @@ export function createTransport({ endpoint, protocol, token, authorize, timeoutM
       const trace = /^[a-f0-9-]{36}$/i.test(requestId ?? '') ? requestId : undefined
       if (id === undefined && response.status === 202) return undefined
       if (response.status !== 200) {
-        await response.body?.cancel()
-        throw new McpError(`MCP HTTP ${response.status}`, 'HTTP', { status: response.status, requestId: trace })
+        throw new McpError(`MCP HTTP ${response.status}`, 'HTTP', {
+          status: response.status, problemCode: await problemCode(response), requestId: trace,
+        })
       }
-      const payload = await readReply(response, trace)
+      if (contentType(response) !== 'application/json' || !response.body) {
+        await response.body?.cancel()
+        throw new McpError('Expected an MCP JSON response.', 'RESPONSE', { requestId: trace })
+      }
+      const payload = await readJson(response.body, maxResponseBytes, trace)
       if (payload?.jsonrpc !== '2.0' || payload.id !== id ||
           Object.hasOwn(payload, 'result') === Object.hasOwn(payload, 'error')) {
         throw new McpError('Invalid MCP JSON-RPC response.', 'RESPONSE', { requestId: trace })
@@ -99,17 +110,30 @@ export function createTransport({ endpoint, protocol, token, authorize, timeoutM
   return { mode, version, exchange }
 }
 
-async function readReply(response, requestId) {
-  const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase()
-  if (contentType !== 'application/json' || !response.body) {
-    await response.body?.cancel()
-    throw new McpError('Expected an MCP JSON response.', 'RESPONSE', { requestId })
+function contentType(response) {
+  return response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase()
+}
+
+async function problemCode(response) {
+  try {
+    if (contentType(response) === 'application/problem+json' && response.body) {
+      const { code } = await readJson(response.body, 8192)
+      if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code)) return code
+    } else {
+      await response.body?.cancel()
+    }
+  } catch {
+    // The HTTP status remains useful when a gateway returns an unreadable error body.
   }
+  return undefined
+}
+
+async function readJson(body, limit, requestId) {
   const chunks = []
   let size = 0
-  for await (const chunk of response.body) {
+  for await (const chunk of body) {
     size += chunk.length
-    if (size > maxResponseBytes) {
+    if (size > limit) {
       throw new McpError('The MCP response exceeds the size limit.', 'RESPONSE', { requestId })
     }
     chunks.push(chunk)

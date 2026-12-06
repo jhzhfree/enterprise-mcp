@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.text.ParseException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +36,7 @@ public class OAuthAuthorities {
 
     record Definition(String tenant, String issuer, String jwksUri, String jwksFile, boolean requireDpop,
                       Set<String> clientIds, Integer maxTokenSeconds) {}
+    public record IssuerProfile(String issuer, boolean requireDpop) {}
 
     private record CachedKeys(Map<String, RSAKey> keys, Instant validUntil) {}
 
@@ -72,8 +74,13 @@ public class OAuthAuthorities {
     }
 
     public List<String> issuers(String tenant) {
+        return issuerProfiles(tenant).stream().map(IssuerProfile::issuer).toList();
+    }
+
+    public List<IssuerProfile> issuerProfiles(String tenant) {
         return authorities.values().stream().filter(authority -> authority.tenant().equals(tenant))
-                .map(Authority::issuer).sorted().toList();
+                .sorted(Comparator.comparing(Authority::issuer))
+                .map(authority -> new IssuerProfile(authority.issuer(), authority.requiresProof())).toList();
     }
 
     public void requireIssuer(String tenant, String issuer) {

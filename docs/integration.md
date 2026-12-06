@@ -2,6 +2,10 @@
 
 软件可以作为 **调用方** 使用已发布的 MCP 服务，也可以作为 **能力提供方** 把现有业务接口发布为 MCP 工具。一个系统可以同时承担两种角色。服务菜单中的 **软件接入** 根据部署地址和已启用的协议生成配置示例，Agent 的连接、发现、调用和资产范围在 **访问授权** 中设置。
 
+在 **软件接入 → 下载接入配置** 导出 JSON，或通过管理 API `GET /api/admin/v1/services/{slug}/connection-profile` 读取响应的 `data`。配置包含租户、服务、端点路径、协议版本和认证方式，可在服务发布前交给接入方。OAuth 条目给出签发方、scope 和 DPoP 要求。Agent 凭证由任务环境或凭证管理器另行提供。[接入配置契约](openapi.yaml)
+
+控制台下载的配置使用部署公开源，未配置时使用当前控制台地址。管理 API 在未配置公开源时返回 `origin: null`，接入方通过 `--origin` 或 SDK 的 `origin` 选项指定可达的源。独立项目使用自己租户管理员提供的配置文件。配置已有源时，CLI 核对显式指定的源和进程环境中的端点是否一致。
+
 ## 选择调用方式
 
 | 场景 | 接入方式 | 连接与凭证 |
@@ -29,7 +33,7 @@
 
 ```bash
 npm pack ./integrations/node
-npm install ./enterprise-mcp-publisher-client-0.1.0.tgz
+npm install ./enterprise-mcp-publisher-client-0.2.0.tgz
 ```
 
 ```typescript
@@ -49,6 +53,8 @@ do {
 
 可用方法包括 `connect`、`listTools`、`callTool`、`listResources`、`listResourceTemplates`、`readResource`、`listPrompts` 和 `getPrompt`。实例按端点推断协议，也可通过 `protocol` 指定反向代理别名对应的版本。列表保留原始字符串游标，工具调用返回 MCP 的 `isError` 和结构化结果。
 
+通过 `resolveConnectionProfile(profile, { protocol: 'modern' })` 读取 JSON 配置，返回可传给客户端构造函数的 `endpoint` 与 `protocol`。默认选择 Legacy。Modern 由配置显式声明后可选，凭证仍由应用提供。
+
 短期令牌或 DPoP 可用 `authorize({ endpoint, method, signal })` 提供 `Authorization` 和可选的 `DPoP` 标头。回调由应用接入企业令牌服务，依据每次请求的 URL 和 HTTP 方法签名，并遵守中止信号。网络请求有可配置超时，请求方法可接收 `AbortSignal`。调用方从凭证管理器读取凭证，为各应用和环境独立签发、授权和轮换。
 
 Java 可沿用官方 MCP Java SDK 的 Streamable HTTP 客户端，运行时请求定制器注入 Agent 认证头。服务端回归覆盖该 SDK 的 Legacy 和 Modern 交互。[Java 调用与断言示例](../backend/src/test/java/io/enterprisemcp/PublisherFlowTest.java)
@@ -64,7 +70,18 @@ node integrations/node/cli.mjs list-tools
 printf '%s' '{"asset_id":"SERVER-001"}' | node integrations/node/cli.mjs call server_disk_usage
 ```
 
-安装 Node 包后可直接运行 `emp-mcp`。CLI 把结果写入 stdout，连接错误写入 stderr，失败返回非零状态。使用 `list-tools <cursor>` 续页。Windows 可用同一个 Node 入口，由 PowerShell 或任务运行器传入 JSON。生产远程端点使用 HTTPS。
+安装 Node 包后可直接运行 `emp-mcp`。常规调用将结果写入 stdout，将连接错误写入 stderr，并以非零状态报告失败。使用 `list-tools <cursor>` 续页。Windows 可用同一个 Node 入口，由 PowerShell 或任务运行器传入 JSON。生产远程端点使用 HTTPS。
+
+CI 可用下载的接入配置校验 Agent 能否发现目标工具。若项目使用管理 API 获取未设置 `origin` 的配置，追加 `--origin https://mcp.example.internal`。同时设置 `EMP_MCP_ENDPOINT` 时，它须与配置选中的端点一致。
+
+```bash
+emp-mcp check --profile enterprise-mcp-acme-asset-inspection-connection.json \
+  --protocol legacy --expect-tool server_disk_usage
+```
+
+`check` 在 stdout 输出 JSON 报告。可按 `ok` 和退出码判断成功，按 `stage` 区分 `configuration`、`connection`、`discovery` 和 `tool` 阶段。指定 `--expect-tool` 时会沿游标查询，`checkedPages` 记录已检查页数。预检使用连接和工具发现方法，工具执行由显式的 `call` 命令触发。
+
+HTTP 失败时可查看 `error.httpStatus`、服务返回的 `error.problemCode` 与请求 ID。遇到 401 先核对凭证、令牌受众和 DPoP 要求。403 时检查主体角色或 scope。404 时从管理控制台核对端点、服务启停和 Agent 的连接授权。连接成功但目标能力不可见时，检查服务的活动发布和该 Agent 的发现授权。
 
 ### stdio 桌面宿主
 
@@ -85,6 +102,8 @@ printf '%s' '{"asset_id":"SERVER-001"}' | node integrations/node/cli.mjs call se
 ```
 
 中继把标准 JSON-RPC 消息发送至同一 Legacy 端点，保留请求标识和通知语义。适合支持 2025-11-25 的本地宿主。要求 DPoP 或 Modern 的接入使用相应原生客户端或服务端 SDK。
+
+桌面工程还可在子进程参数中添加 `"--profile", "/opt/enterprise-mcp/connection.json"`。中继使用该配置的 Legacy 入口。配置未指定源时可追加 `--origin`。
 
 ## 选择业务能力的发布方式
 

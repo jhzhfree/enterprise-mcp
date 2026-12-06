@@ -11,6 +11,19 @@ export type ClientOptions = {
 
 export type RequestOptions = { signal?: AbortSignal }
 export type PageOptions = RequestOptions & { cursor?: string }
+export interface ConnectionProfile {
+  schemaVersion: 1
+  tenant: string
+  service: string
+  transport: 'streamable-http'
+  origin: string | null
+  endpoints: { protocol: McpProtocol; protocolVersion: string; path: string; oauthMetadataPath: string | null }[]
+  authentication: { apiKeyEnabled: boolean; oauthIssuers: { issuer: string; requireDpop: boolean }[]; oauthScope: string }
+}
+
+export function resolveConnectionProfile(profile: unknown, options?: { protocol?: McpProtocol; origin?: string }):
+  { endpoint: string; protocol: McpProtocol }
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 export type JsonObject = { [key: string]: Json }
 export interface Tool {
@@ -24,6 +37,7 @@ export interface Tool {
 export class McpError extends Error {
   readonly code: 'AUTH' | 'HTTP' | 'RPC' | 'REQUEST' | 'RESPONSE' | 'ABORTED' | 'TIMEOUT' | 'TRANSPORT' | 'VERSION'
   readonly status?: number
+  readonly problemCode?: string
   readonly rpcCode?: number
   readonly requestId?: string
 }

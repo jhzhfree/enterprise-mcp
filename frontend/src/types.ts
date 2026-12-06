@@ -179,9 +179,27 @@ export interface WriteDetail {
   arguments: Record<string, unknown> | null
 }
 
-export interface Features {
-  modern: boolean
-  publicOrigin: string
+export type McpProtocol = 'legacy' | 'modern'
+
+export interface ConnectionEndpoint {
+  protocol: McpProtocol
+  protocolVersion: string
+  path: string
+  oauthMetadataPath: string | null
+}
+
+export interface ConnectionProfile {
+  schemaVersion: 1
+  tenant: string
+  service: string
+  transport: 'streamable-http'
+  origin: string | null
+  endpoints: [ConnectionEndpoint, ...ConnectionEndpoint[]]
+  authentication: {
+    apiKeyEnabled: boolean
+    oauthIssuers: { issuer: string; requireDpop: boolean }[]
+    oauthScope: string
+  }
 }
 
 export interface KeyInfo {

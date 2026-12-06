@@ -48,6 +48,8 @@ unset EMP_AGENT_KEY
 
 在服务的 **软件接入** 页选择原生 MCP、内嵌 Node.js/TypeScript、独立 CLI 或 stdio 桌面宿主。已有 REST 接口可直接登记按路径或查询参数接收资产编号的操作。既有应用可内嵌 HTTP 处理器，也可部署独立的签名认证适配器工程。[接入方式与可运行示例](docs/integration.md)
 
+**下载接入配置** 可将协议、端点和部署启用的认证方式交给应用或 CI。使用 `emp-mcp check --profile <文件> --expect-tool <工具名>` 检查连接和工具发现，Agent 凭证由运行环境提供。[接入预检说明](docs/integration.md#独立进程与自动化)
+
 ## 自动验证
 
 ```bash

@@ -148,6 +148,39 @@ paths:
         schema:
           type: string
           pattern: ^[a-z][a-z0-9-]{2,62}$
+  /services/{slug}/connection-profile:
+    get:
+      summary: 获取可复用的 MCP 接入配置
+      description: 本租户管理身份。返回协议入口和部署启用的认证方式，凭证由调用方提供。配置在服务发布前也可读取。
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ConnectionProfile'
+                  requestId:
+                    type: string
+                    format: uuid
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /services/{slug}/draft:
     put:
       summary: 按草稿版本保存完整配置
@@ -2437,6 +2470,64 @@ components:
             $ref: '#/components/schemas/AuditEvent'
         nextCursor:
           type: [string, 'null']
+    ConnectionProfile:
+      type: object
+      required: [schemaVersion, tenant, service, transport, origin, endpoints, authentication]
+      properties:
+        schemaVersion:
+          const: 1
+        tenant:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+        service:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+        transport:
+          const: streamable-http
+        origin:
+          description: 部署配置的公开 HTTPS 源。为空时调用方指定可达的服务源。
+          oneOf:
+          - type: string
+            format: uri
+          - type: 'null'
+        endpoints:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            type: object
+            required: [protocol, protocolVersion, path, oauthMetadataPath]
+            properties:
+              protocol:
+                type: string
+                enum: [legacy, modern]
+              protocolVersion:
+                type: string
+                enum: ['2025-11-25', '2026-07-28']
+              path:
+                type: string
+                pattern: ^/mcp/[a-z][a-z0-9-]{2,62}/[a-z][a-z0-9-]{2,62}/(legacy|modern)$
+              oauthMetadataPath:
+                type: [string, 'null']
+        authentication:
+          type: object
+          required: [apiKeyEnabled, oauthIssuers, oauthScope]
+          properties:
+            apiKeyEnabled:
+              type: boolean
+            oauthIssuers:
+              type: array
+              items:
+                type: object
+                required: [issuer, requireDpop]
+                properties:
+                  issuer:
+                    type: string
+                    format: uri
+                  requireDpop:
+                    type: boolean
+            oauthScope:
+              const: mcp:access
     Features:
       type: object
       properties:

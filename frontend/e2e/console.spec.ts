@@ -145,6 +145,18 @@ test('开发者配置、审核人批准、Agent 调用、审计与凭证撤销',
   await page.getByRole('button', { name: '保存授权' }).click()
   await expect(page.getByText('授权已保存，下次请求生效。')).toBeVisible()
   await page.getByRole('button', { name: '软件接入', exact: true }).click()
+  const profileDownload = page.waitForEvent('download')
+  await page.getByRole('button', { name: '下载接入配置', exact: true }).click()
+  const profileFile = await profileDownload
+  expect(profileFile.suggestedFilename()).toBe('enterprise-mcp-acme-' + slug + '-connection.json')
+  const profileJson = readFileSync(await profileFile.path(), 'utf8')
+  expect(profileJson).not.toContain(key)
+  const profile = JSON.parse(profileJson)
+  expect(profile).toMatchObject({ schemaVersion: 1, tenant: 'acme', service: slug,
+    origin: new URL(page.url()).origin, authentication: { apiKeyEnabled: true, oauthIssuers: [] } })
+  expect(profile.endpoints.map((entry: { path: string }) => entry.path)).toEqual([endpoint, endpoint.replace(/legacy$/, 'modern')])
+  await page.getByLabel('接入方式').selectOption('cli')
+  await expect(page.locator('pre')).toContainText('--profile ' + profileFile.suggestedFilename())
   await page.getByLabel('接入方式').selectOption('embedded')
   await page.getByLabel('协议版本', { exact: true }).selectOption('modern')
   await expect(page.getByLabel('MCP 端点', { exact: true })).toHaveValue(new RegExp('/mcp/acme/' + slug + '/modern$'))

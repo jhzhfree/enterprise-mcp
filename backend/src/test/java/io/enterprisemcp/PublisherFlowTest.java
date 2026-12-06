@@ -91,6 +91,39 @@ class PublisherFlowTest {
     }
 
     @Test
+    void exportsTenantScopedConnectionProfilesWithoutCredentials() throws Exception {
+        String service = slug("connection-profile");
+        data(author, "POST", "/services", Map.of("slug", service, "name", "Integration profile"), 201);
+        String path = MANAGE + service + "/connection-profile";
+        String mcp = "/mcp/acme/" + service + "/";
+        request(port, null, "GET", API + path, null, 401);
+        request(port, agent(author).secret(), "GET", API + path, null, 403);
+        request(port, novaReviewer, "GET", API + path, null, 404);
+        var response = request(port, auditor, "GET", API + path, null, 200);
+        JsonNode profile = json(response).path("data");
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(profile.path("schemaVersion").intValue()).isEqualTo(1);
+        assertThat(profile.path("tenant").textValue()).isEqualTo("acme");
+        assertThat(profile.path("service").textValue()).isEqualTo(service);
+        assertThat(profile.path("origin").textValue()).isEqualTo(OAuthFixture.ORIGIN);
+        assertThat(profile.at("/endpoints/0/path").textValue()).isEqualTo(mcp + "legacy");
+        assertThat(profile.at("/endpoints/0/protocolVersion").textValue()).isEqualTo(VERSION);
+        assertThat(profile.at("/endpoints/1/oauthMetadataPath").textValue())
+                .isEqualTo("/.well-known/oauth-protected-resource" + mcp + "modern");
+        assertThat(profile.at("/authentication/apiKeyEnabled").booleanValue()).isTrue();
+        assertThat(profile.at("/authentication/oauthIssuers")).isEqualTo(mapper.valueToTree(List.of(
+                Map.of("issuer", OAuthFixture.ISSUER, "requireDpop", false),
+                Map.of("issuer", OAuthFixture.DPOP_ISSUER, "requireDpop", true))));
+        assertThat(profile.toString()).doesNotContain(author, auditor, "\"draft\"", "\"jwksFile\"", "\"clientIds\"");
+
+        data(novaAuthor, "POST", "/services", Map.of("slug", service, "name", "Other integration profile"), 201);
+        var other = data(novaReviewer, "GET", path, null, 200);
+        assertThat(other.path("tenant").textValue()).isEqualTo("nova");
+        assertThat(other.at("/authentication/oauthIssuers")).isEmpty();
+        assertThat(other.at("/endpoints/1/oauthMetadataPath").isNull()).isTrue();
+    }
+
+    @Test
     void previewsRegisteredOpenApiToolThenUsesTheUsualReleaseFlow() throws Exception {
         String service = slug("import-preview");
         String route = MANAGE + service;

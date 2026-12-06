@@ -1,6 +1,7 @@
 import { createTransport, McpError } from './transport.mjs'
 
 export { McpError }
+export { resolveConnectionProfile } from './profile.mjs'
 
 export class EnterpriseMcpClient {
   #transport
@@ -10,7 +11,7 @@ export class EnterpriseMcpClient {
 
   constructor(options) {
     this.#transport = createTransport(options)
-    this.#clientInfo = options.clientInfo ?? { name: 'enterprise-mcp-client', version: '0.1.0' }
+    this.#clientInfo = options.clientInfo ?? { name: 'enterprise-mcp-client', version: '0.2.0' }
   }
 
   get protocol() { return this.#transport.mode }

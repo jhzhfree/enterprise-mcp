@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 public class ProtectedResourceMetadata {
-    static final String PREFIX = "/.well-known/oauth-protected-resource";
+    public static final String PREFIX = "/.well-known/oauth-protected-resource";
     private final PublicEndpoints endpoints;
     private final OAuthAuthorities authorities;
 
