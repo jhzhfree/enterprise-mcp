@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ArrowLeft, CheckCircle2, ClipboardCheck, Copy, FilePenLine, GitCommitHorizontal, Link, Radio, ShieldCheck } from '@lucide/vue'
+import { ArrowLeft, CheckCircle2, ClipboardCheck, Copy, FilePenLine, GitCommitHorizontal, Link, Plug, Radio, ShieldCheck } from '@lucide/vue'
 import { type Api, copyText, describeError } from '../api'
 import { type Actor, type Capability, type Features, type FrozenRelease, type Operation, type Service, type TestReport, kindNames, statusNames, timeLabel } from '../types'
 import DraftEditor from '../components/DraftEditor.vue'
 import ReleasePanel from '../components/ReleasePanel.vue'
 import AccessPanel from '../components/AccessPanel.vue'
+import IntegrationPanel from '../components/IntegrationPanel.vue'
 import WriteRequestsPanel from '../components/WriteRequestsPanel.vue'
 
 const props = defineProps<{ api: Api; actor: Actor; slug: string }>()
@@ -13,6 +14,7 @@ const emit = defineEmits<{ back: [] }>()
 const path = '/services/' + encodeURIComponent(props.slug)
 const tabs = [
   { id: 'overview', title: '概览', icon: Radio },
+  { id: 'integration', title: '软件接入', icon: Plug },
   { id: 'draft', title: '能力草稿', icon: FilePenLine },
   { id: 'release', title: '发布管理', icon: GitCommitHorizontal },
   { id: 'access', title: '访问授权', icon: ShieldCheck },
@@ -124,6 +126,8 @@ onMounted(load)
         <button type="button" class="secondary" @click="selected = 'release'">查看发布管理</button>
       </section>
     </div>
+    <IntegrationPanel v-else-if="selected === 'integration'" :slug="service.slug" :endpoint-base="endpointBase"
+      :modern="features.modern" :active="!!service.activeReleaseId && !service.suspended" />
     <DraftEditor v-else-if="selected === 'draft'" :key="service.draftVersion" :api="api" :service="service" :operations="operations"
       :report="report" :can-write="actor.role === 'AUTHOR'" @saved="onSaved" @tested="report = $event" />
     <ReleasePanel v-else-if="selected === 'release'" :api="api" :actor="actor" :service="service" :report="report"

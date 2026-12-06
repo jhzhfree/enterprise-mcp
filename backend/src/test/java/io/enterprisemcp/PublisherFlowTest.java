@@ -123,6 +123,35 @@ class PublisherFlowTest {
     }
 
     @Test
+    void publishesFixedRouteLookupWithAnAssetBoundToTheQuery() throws Exception {
+        String service = slug("query-lookup");
+        String operation = DemoInventory.LOOKUP_OPERATION;
+        data(author, "POST", "/services", Map.of("slug", service, "name", "Query lookup"), 201);
+        var document = mapper.readTree(Path.of("..", "docs", "examples", "inventory-query.openapi.json").toFile());
+        String previewPath = MANAGE + service + "/openapi-preview";
+        JsonNode preview = data(author, "POST", previewPath, document, 200).get(0);
+        assertThat(preview.path("issue").isNull()).isTrue();
+        JsonNode tool = preview.path("tool");
+        assertThat(tool.path("sampleArguments").path("asset_id").textValue()).isEqualTo(ASSET);
+        assertThat(tool.path("inputSchema").path("properties").propertyStream().map(Map.Entry::getKey)).containsExactly("asset_id");
+        ((ObjectNode) document.at("/paths/~1inventory~1assets~1disk-usage/get/parameters/0"))
+                .put("required", false);
+        assertThat(data(author, "POST", previewPath, document, 200).get(0).path("issue").asText())
+                .contains("asset parameter must be a required string");
+
+        save(author, service, 0, "", List.of(tool), 200);
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("TOOL", operation, ASSET)));
+        int visits = demo.requestCount();
+        JsonNode result = call(port, "acme", service, agent.secret(), operation, Map.of("asset_id", ASSET));
+        assertThat(result.path("structuredContent").path("usage_percent").intValue()).isEqualTo(68);
+        assertThat(call(port, "acme", service, agent.secret(), operation, Map.of("asset_id", "SERVER-002")).toString())
+                .contains("ASSET_UNAVAILABLE");
+        assertThat(demo.requestCount()).isEqualTo(visits + 1);
+    }
+
+    @Test
     void openApiPreviewChecksRoleTenantReferencesAndRouteBindings() throws Exception {
         String service = slug("import-restricted");
         data(author, "POST", "/services", Map.of("slug", service, "name", "OpenAPI restrictions"), 201);

@@ -1,0 +1,24 @@
+[
+  {
+    "key": "inventory_disk_lookup",
+    "title": "资产磁盘用量",
+    "tenants": ["acme"],
+    "origin": "https://inventory-adapter.example.internal",
+    "pinnedIpv4": "10.42.0.12",
+    "allowPrivate": true,
+    "path": "/inventory/assets/disk-usage",
+    "assetQuery": "assetId",
+    "query": {},
+    "output": {
+      "asset_id": "/assetId",
+      "mount": "/disk/mount",
+      "usage_percent": "/disk/usedPercent"
+    },
+    "assertionKeyEnv": "EMP_UPSTREAM_INVENTORY_ASSERTION",
+    "timeoutMs": 1800,
+    "fixture": {
+      "assetId": "SERVER-001",
+      "disk": { "mount": "/", "usedPercent": 68 }
+    }
+  }
+]

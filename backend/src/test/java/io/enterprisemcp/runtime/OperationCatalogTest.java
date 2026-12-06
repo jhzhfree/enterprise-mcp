@@ -3,8 +3,16 @@ package io.enterprisemcp.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.enterprisemcp.config.JsonSupport;
 import io.enterprisemcp.domain.Problem;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.env.MockEnvironment;
 
 class OperationCatalogTest {
     @Test
@@ -28,5 +36,31 @@ class OperationCatalogTest {
                 .isInstanceOf(Problem.class);
         assertThatThrownBy(() -> OperationCatalog.checkedAddress(host, "169.254.1.1", true))
                 .isInstanceOf(Problem.class);
+    }
+
+    @Test
+    void queryAssetBindingRejectsCompetingMappingsAndRequiresAFixedPath(@TempDir Path temporary) throws Exception {
+        var mapper = new ObjectMapper();
+        var json = new JsonSupport(mapper);
+        var demo = new DemoInventory(mapper, false);
+        var env = new MockEnvironment().withProperty("EMP_UPSTREAM_INVENTORY_ASSERTION",
+                Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]));
+        var file = temporary.resolve("connectors.json");
+        var definitions = mapper.readTree(Path.of("..", "docs", "examples", "inventory-query.connectors.json").toFile());
+        var definition = (ObjectNode) definitions.get(0);
+        Files.writeString(file, definitions.toString());
+        var catalog = new OperationCatalog(mapper, json, demo, env, file.toString(), false);
+        assertThat(catalog.find("acme", DemoInventory.LOOKUP_OPERATION).definition().assetQuery()).isEqualTo("assetId");
+
+        definition.putObject("query").put("AssetId", "other_asset");
+        Files.writeString(file, definitions.toString());
+        assertThatThrownBy(() -> new OperationCatalog(mapper, json, demo, env, file.toString(), false))
+                .isInstanceOf(Problem.class).hasMessageContaining("unique query name");
+
+        definition.putObject("query");
+        definition.put("path", "/inventory/{asset}");
+        Files.writeString(file, definitions.toString());
+        assertThatThrownBy(() -> new OperationCatalog(mapper, json, demo, env, file.toString(), false))
+                .isInstanceOf(Problem.class).hasMessageContaining("Invalid operation path");
     }
 }

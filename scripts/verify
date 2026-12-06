@@ -22,26 +22,29 @@ docker compose up -d --wait database
 npm --prefix frontend ci
 npm --prefix frontend run build
 mvn -B -ntp -f backend/pom.xml clean verify
-if [[ "${EMP_UI_TEST:-0}" == 1 ]]; then
-    export EMP_PORT="$(free_port)"
-    export EMP_E2E_URL="http://127.0.0.1:$EMP_PORT"
-    EMP_MODERN_ENABLED=true EMP_ENABLE_WRITES=true \
-        EMP_WRITE_DATA_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
-        java -jar backend/target/enterprise-mcp.jar >"$emp_config_dir/app.log" 2>&1 &
-    emp_pid=$!
-    for ((attempt=0; attempt<40; attempt++)); do
-        if curl -fsS --noproxy 127.0.0.1 "$EMP_E2E_URL/readyz" >/dev/null 2>&1; then
-            break
-        fi
-        if ! kill -0 "$emp_pid" 2>/dev/null; then
-            cat "$emp_config_dir/app.log"
-            exit 1
-        fi
-        sleep 1
-    done
-    if ! curl -fsS --noproxy 127.0.0.1 "$EMP_E2E_URL/readyz" >/dev/null; then
-        tail -35 "$emp_config_dir/app.log"
+python3 -B -m unittest discover -s integrations/python
+export EMP_PORT="$(free_port)"
+export EMP_E2E_URL="http://127.0.0.1:$EMP_PORT"
+EMP_MODERN_ENABLED=true EMP_ENABLE_WRITES=true \
+    EMP_WRITE_DATA_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+    java -jar backend/target/enterprise-mcp.jar >"$emp_config_dir/app.log" 2>&1 &
+emp_pid=$!
+for ((attempt=0; attempt<40; attempt++)); do
+    if curl -fsS --noproxy 127.0.0.1 "$EMP_E2E_URL/readyz" >/dev/null 2>&1; then
+        break
+    fi
+    if ! kill -0 "$emp_pid" 2>/dev/null; then
+        cat "$emp_config_dir/app.log"
         exit 1
     fi
+    sleep 1
+done
+if ! curl -fsS --noproxy 127.0.0.1 "$EMP_E2E_URL/readyz" >/dev/null; then
+    tail -35 "$emp_config_dir/app.log"
+    exit 1
+fi
+python3 scripts/release-smoke.py seed "$EMP_E2E_URL" "$emp_config_dir" --demo
+EMP_CLIENT_TEST_STATE="$emp_config_dir/release-smoke.json" node --test integrations/node/client.test.mjs
+if [[ "${EMP_UI_TEST:-0}" == 1 ]]; then
     npm --prefix frontend run test:e2e
 fi

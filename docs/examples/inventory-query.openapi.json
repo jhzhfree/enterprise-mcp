@@ -1,0 +1,48 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Inventory query adapter",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/inventory/assets/disk-usage": {
+      "get": {
+        "operationId": "inventory_disk_lookup",
+        "summary": "查询资产磁盘用量",
+        "parameters": [
+          {
+            "name": "assetId",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped inventory record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["assetId", "disk"],
+                  "properties": {
+                    "assetId": { "type": "string" },
+                    "disk": {
+                      "type": "object",
+                      "required": ["mount", "usedPercent"],
+                      "properties": {
+                        "mount": { "type": "string" },
+                        "usedPercent": { "type": "number", "minimum": 0, "maximum": 100 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "Asset unavailable" }
+        }
+      }
+    }
+  }
+}

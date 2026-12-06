@@ -9,7 +9,7 @@
 | 项目 | 导入契约 |
 |---|---|
 | 绑定 | `operationId` 使用本租户已登记的只读操作键。仅导入 GET，路径须匹配已登记路由，允许资产参数使用不同名称。运行仍使用登记的固定目标和授权。 |
-| 请求 | 资产路径参数映射为必填的 `asset_id`。查询参数使用登记的映射。必填查询参数须提供标量 `example`、`default` 或 `enum` 供模拟测试。 |
+| 请求 | 目录指定的资产路径参数或 `assetQuery` 参数映射为必填的 `asset_id`。其他查询参数使用登记的映射，其中必填项须提供标量 `example`、`default` 或 `enum` 供模拟测试。 |
 | 响应 | 使用 HTTP `200` 的 `application/json` 对象 Schema。按登记的 JSON Pointer 投影标量字段，包含用于核对资产的 `asset_id`。 |
 | 引用 | 支持原文件内的 `components` 组件引用，限制解析深度。远程、动态或循环引用会被拒绝。 |
 | 限额 | 文档限 256 KiB，最多 100 个路径和 100 个操作，预览结果限 512 KiB。兼容现有平面标量 Schema 约束。 |
@@ -70,9 +70,9 @@ docker compose --env-file .local/database.env stop database
 
 部署者用实际 HTTPS 域名、批准的目标地址及虚拟样例替换示例值。IPv4 地址由客户端固定使用，而 TLS 仍验证登记域名。客户端不依赖运行时 DNS 解析，内网地址还须显式开启 `allowPrivate` 并经基础设施出站 ACL 核准。拒绝 loopback、链路本地、组播等地址。使用本地测试时由内置模拟目录提供受控 loopback 操作。
 
-固定路径中恰有一个 `{asset}` 段，使用受限的 `asset_id` 替换。可选查询参数由可信目录映射；输出映射是逐字段 JSON Pointer，只允许标量结果。接口须返回 JSON 对象、与请求一致的资产编号及经授权的数据。变更登记定义会改变指纹，受影响的活动能力将停止发现和调用直至发布新版本。
+`path` 可用一个 `{asset}` 段接收 `asset_id`，也可用固定路径和 `assetQuery` 将授权后的资产编号写入指定查询参数。其他查询参数由可信目录映射。输出使用逐字段 JSON Pointer 投影标量结果。接口返回与请求一致的资产编号及经授权的数据。变更登记定义会改变指纹，受影响的活动能力将停止发现和调用直至发布新版本。[查询型登记示例](examples/inventory-query.connectors.json)
 
-`assertionKeyEnv` 绑定同下游共享的 base64url 32 字节密钥，`credentialEnv` 可选并绑定独立服务凭证。请求的 `X-EMP-Assertion` 为 `base64url(JSON).base64url(HMAC-SHA256)`。签名输入为 ASCII/UTF-8 字符串 `upstream:` 加第一个段，JSON 字段为 `tenant,subject,audience,asset,issuedAt,expiresAt`。时间单位是 Unix 秒，有效期 15 秒，`audience` 是登记操作 key。下游须核对 MAC、时间、操作、资产与主体数据范围，使用专用密钥或网络信任识别平台。验证版断言仅用于只读操作；未来写入委托需要标准令牌交换、重放控制和幂等机制。平台访问 Key 不透传。
+`assertionKeyEnv` 绑定同下游共享的 base64url 32 字节密钥，`credentialEnv` 可选并绑定独立服务凭证。请求的 `X-EMP-Assertion` 为 `base64url(JSON).base64url(HMAC-SHA256)`。签名输入为 ASCII/UTF-8 字符串 `upstream:` 加第一个段，JSON 字段为 `tenant,subject,audience,asset,issuedAt,expiresAt`。时间单位是 Unix 秒，有效期 15 秒，`audience` 是登记操作 key。下游须核对 MAC、时间、操作、资产与主体数据范围。审批写入额外核对 `operationId` 与 `Idempotency-Key`，并由下游持久化去重记录。[适配器接入指南](integration.md#内嵌处理器与独立适配器) · [生产写入约定](production.md#受控业务写入)
 
 ## 检索和导出审计
 

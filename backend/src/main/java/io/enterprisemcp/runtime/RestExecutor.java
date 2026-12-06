@@ -55,6 +55,9 @@ public class RestExecutor {
         }
         URIBuilder uri = new URIBuilder(operation.origin())
                 .setPath(operation.definition().path().replace("{asset}", asset));
+        if (operation.definition().assetQuery() != null) {
+            uri.addParameter(operation.definition().assetQuery(), asset);
+        }
         operation.definition().query().forEach((parameter, argument) -> {
             JsonNode value = arguments.get(argument);
             if (value != null) {

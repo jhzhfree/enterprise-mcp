@@ -85,12 +85,8 @@ public class OpenApiDrafts {
             Checks.demand(Checks.name(operationId), "Use the registered operation key as operationId.");
             Definition definition = catalog.readDefinition(tenant, operationId);
             Checks.demand(definition != null, "No read-only operation with this key is registered for the tenant.");
-            var asset = ASSET_PARAMETER.matcher(path);
-            Checks.demand(asset.find(), "The path must contain one asset parameter.");
-            String assetParameter = asset.group(1);
-            Checks.demand(definition.path().equals(asset.replaceFirst("{asset}")), "The path must match the registered route.");
             Checks.demand(!spec.has("requestBody"), "The registered GET operation does not accept a request body.");
-            Tool tool = tool(document, item, spec, definition, assetParameter, label);
+            Tool tool = tool(document, item, spec, definition, assetBinding(path, definition), label);
             Draft draft = new Draft(definition.title(), "", "", List.of(tool));
             contracts.freeze(tenant, draft);
             Checks.demand(contracts.verifyFixture(tenant, draft).getFirst().passed(),
@@ -101,32 +97,45 @@ public class OpenApiDrafts {
         }
     }
 
-    private Tool tool(JsonNode document, JsonNode item, JsonNode spec, Definition definition, String assetParameter, String label) {
+    private String assetBinding(String path, Definition definition) {
+        if (definition.assetQuery() != null) {
+            Checks.demand(definition.path().equals(path), "The path must match the registered route.");
+            return "query:" + definition.assetQuery();
+        }
+        var asset = ASSET_PARAMETER.matcher(path);
+        Checks.demand(asset.find(), "The path must contain one asset parameter.");
+        String assetParameter = asset.group(1);
+        Checks.demand(definition.path().equals(asset.replaceFirst("{asset}")), "The path must match the registered route.");
+        return "path:" + assetParameter;
+    }
+
+    private Tool tool(JsonNode document, JsonNode item, JsonNode spec, Definition definition, String assetBinding, String label) {
         var input = schema();
         var sample = mapper.createObjectNode();
         Map<String, JsonNode> parameters = parameters(document, item.path("parameters"));
         parameters.putAll(parameters(document, spec.path("parameters")));
-        Checks.demand(parameters.containsKey("path:" + assetParameter), "Declare the asset path parameter in the OpenAPI document.");
+        Checks.demand(parameters.containsKey(assetBinding), "Declare the registered asset parameter in the OpenAPI document.");
         definition.query().keySet().forEach(name -> Checks.demand(parameters.containsKey("query:" + name),
                 "The OpenAPI document is missing a registered query parameter."));
-        for (JsonNode parameter : parameters.values()) {
+        for (var entry : parameters.entrySet()) {
+            JsonNode parameter = entry.getValue();
             String location = parameter.path("in").textValue();
             String name = parameter.path("name").textValue();
-            boolean asset = "path".equals(location) && assetParameter.equals(name);
+            boolean asset = assetBinding.equals(entry.getKey());
             boolean required = flag(parameter, "required");
             String argument = asset ? "asset_id" : "query".equals(location) ? definition.query().get(name) : null;
             if (argument == null) {
                 Checks.demand(!required && !"path".equals(location), "A required parameter has no registered request mapping.");
                 continue;
             }
-            String style = asset ? "simple" : "form";
+            String style = "path".equals(location) ? "simple" : "form";
             Checks.demand((!parameter.has("style") || style.equals(parameter.path("style").textValue()))
                     && !parameter.has("content") && !flag(parameter, "allowReserved"), "Unsupported parameter serialization.");
             JsonNode source = resolve(document, parameter.path("schema"), "schemas");
             ObjectNode property = scalar(source, "readOnly");
             if (asset) {
                 Checks.demand(required && "string".equals(property.path("type").textValue()),
-                        "The asset path parameter must be a required string.");
+                        "The asset parameter must be a required string.");
                 property.remove("default");
                 sample.set(argument, definition.fixture().at(definition.output().getOrDefault("asset_id", "/asset_id")));
             } else if (required) {

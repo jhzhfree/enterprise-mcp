@@ -25,10 +25,13 @@ import org.springframework.stereotype.Component;
 @Component
 public class DemoInventory {
     public static final String OPERATION = "inventory_disk_read";
+    public static final String LOOKUP_OPERATION = "inventory_disk_lookup";
     public static final String WRITE_OPERATION = "maintenance_request_create";
     private static final String WRITE_SUFFIX = "/maintenance-requests";
     private static final String PREFIX = "/inventory/assets/";
     private static final String SUFFIX = "/disk";
+    private static final String LOOKUP_PATH = PREFIX + "disk-usage";
+    private static final String LOOKUP_PARAMETER = "assetId";
     private static final Map<String, Map<String, Integer>> INVENTORY = Map.of(
             "acme", Map.of("SERVER-001", 68, "SERVER-002", 31),
             "nova", Map.of("SERVER-001", 24, "SERVER-003", 44));
@@ -67,10 +70,18 @@ public class DemoInventory {
     public void loseNextWriteReply() { loseReply.set(true); }
 
     public Definition operation() {
-        return new Definition(OPERATION, "模拟资产磁盘查询", INVENTORY.keySet(), "demo:inventory", "127.0.0.1",
-                false, PREFIX + "{asset}" + SUFFIX, Map.of(), Map.of("asset_id", "/assetId",
+        return readOperation(OPERATION, "模拟资产磁盘查询", PREFIX + "{asset}" + SUFFIX, null);
+    }
+
+    Definition lookupOperation() {
+        return readOperation(LOOKUP_OPERATION, "模拟资产编号查询", LOOKUP_PATH, LOOKUP_PARAMETER);
+    }
+
+    private Definition readOperation(String key, String title, String path, String assetQuery) {
+        return new Definition(key, title, INVENTORY.keySet(), "demo:inventory", "127.0.0.1",
+                false, path, Map.of(), Map.of("asset_id", "/assetId",
                 "mount", "/disk/mount", "usage_percent", "/disk/usedPercent"),
-                null, null, 1800, fixture("SERVER-001", 68), null, null);
+                null, null, 1800, fixture("SERVER-001", 68), null, null, assetQuery);
     }
 
     Definition writeOperation() {
@@ -78,7 +89,7 @@ public class DemoInventory {
                 false, PREFIX + "{asset}" + WRITE_SUFFIX, Map.of(), Map.of("asset_id", "/assetId",
                 "maintenance_id", "/maintenanceId", "status", "/status"),
                 null, null, 1800, ticketResult("SERVER-001", "sample-ticket"), OperationCatalog.Mode.APPROVED_WRITE,
-                Map.of("note", "note"));
+                Map.of("note", "note"), null);
     }
 
     private JsonNode ticketResult(String asset, String id) {
@@ -94,17 +105,31 @@ public class DemoInventory {
         requests.incrementAndGet();
         try (exchange) {
             String path = exchange.getRequestURI().getRawPath();
-            boolean write = "POST".equals(exchange.getRequestMethod()) && path.endsWith(WRITE_SUFFIX);
-            String suffix = write ? WRITE_SUFFIX : SUFFIX;
-            if ((!write && !"GET".equals(exchange.getRequestMethod())) || !path.endsWith(suffix)
-                    || path.length() <= PREFIX.length() + suffix.length()) {
+            String method = exchange.getRequestMethod();
+            boolean lookup = "GET".equals(method) && LOOKUP_PATH.equals(path);
+            boolean write = "POST".equals(method) && path.endsWith(WRITE_SUFFIX);
+            String asset;
+            String audience;
+            if (lookup) {
+                asset = lookupAsset(exchange.getRequestURI().getRawQuery());
+                audience = LOOKUP_OPERATION;
+            } else {
+                String suffix = write ? WRITE_SUFFIX : SUFFIX;
+                if ((!write && !"GET".equals(method)) || !path.endsWith(suffix)
+                        || path.length() <= PREFIX.length() + suffix.length()) {
+                    exchange.sendResponseHeaders(404, -1);
+                    return;
+                }
+                asset = path.substring(PREFIX.length(), path.length() - suffix.length());
+                audience = write ? WRITE_OPERATION : OPERATION;
+            }
+            if (!Checks.asset(asset)) {
                 exchange.sendResponseHeaders(404, -1);
                 return;
             }
-            String asset = path.substring(PREFIX.length(), path.length() - suffix.length());
             var claims = IdentityAssertion.verify(mapper, signingKey, exchange.getRequestHeaders().getFirst(IdentityAssertion.HEADER),
-                    write ? WRITE_OPERATION : OPERATION, asset);
-            if (claims == null || !Checks.asset(asset) || claims.tenant() == null) {
+                    audience, asset);
+            if (claims == null || claims.tenant() == null) {
                 exchange.sendResponseHeaders(404, -1);
                 return;
             }
@@ -119,6 +144,11 @@ public class DemoInventory {
                 respond(exchange, 200, fixture(asset, used));
             }
         }
+    }
+
+    private String lookupAsset(String query) {
+        String parameter = LOOKUP_PARAMETER + "=";
+        return query != null && query.startsWith(parameter) ? query.substring(parameter.length()) : null;
     }
 
     private void createTicket(HttpExchange exchange, IdentityAssertion.Claims claims, String asset) throws IOException {

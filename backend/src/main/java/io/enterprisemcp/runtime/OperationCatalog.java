@@ -28,7 +28,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class OperationCatalog {
     private static final Pattern HOST = Pattern.compile("(?i)(?:[a-z][a-z0-9-]{0,62}\\.)+[a-z][a-z0-9-]{0,62}");
-    private static final Pattern PATH = Pattern.compile("/(?:[a-zA-Z0-9_-]+/)*\\{asset}(?:/[a-zA-Z0-9_-]+)*");
+    private static final Pattern ASSET_PATH = Pattern.compile("/(?:[a-zA-Z0-9_-]+/)*\\{asset}(?:/[a-zA-Z0-9_-]+)*");
+    private static final Pattern FIXED_PATH = Pattern.compile("/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?");
     private static final Pattern POINTER = Pattern.compile("(?:/[a-zA-Z0-9_-]{1,64}){1,8}");
     private static final Pattern ENV = Pattern.compile("EMP_UPSTREAM_[A-Z0-9_]{1,64}");
 
@@ -39,7 +40,8 @@ public class OperationCatalog {
                              Map<String, String> output, String assertionKeyEnv, String credentialEnv,
                              int timeoutMs, JsonNode fixture,
                              @JsonInclude(JsonInclude.Include.NON_NULL) Mode mode,
-                             @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, String> body) {
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, String> body,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) String assetQuery) {
         public boolean writes() { return mode == Mode.APPROVED_WRITE; }
     }
 
@@ -59,6 +61,7 @@ public class OperationCatalog {
         Map<String, Operation> loaded = new HashMap<>();
         if (demo.enabled()) {
             registerDemo(loaded, demo, demo.operation(), json);
+            registerDemo(loaded, demo, demo.lookupOperation(), json);
             if (writesEnabled) {
                 registerDemo(loaded, demo, demo.writeOperation(), json);
             }
@@ -128,12 +131,17 @@ public class OperationCatalog {
         Checks.text(definition.title(), 120, "Operation title");
         Checks.demand(definition.tenants() != null && !definition.tenants().isEmpty()
                 && definition.tenants().stream().allMatch(Checks::slug), "Invalid operation tenant scope.");
-        Checks.demand(definition.path() != null && PATH.matcher(definition.path()).matches(), "Invalid operation path.");
+        String assetQuery = definition.assetQuery();
+        Pattern path = assetQuery == null ? ASSET_PATH : FIXED_PATH;
+        Checks.demand(definition.path() != null && path.matcher(definition.path()).matches(), "Invalid operation path.");
         Checks.demand(definition.timeoutMs() >= 100 && definition.timeoutMs() <= 5000, "Invalid operation timeout.");
         Checks.demand(definition.query() != null && definition.query().size() <= 12
                 && definition.query().entrySet().stream()
                 .allMatch(entry -> Checks.asset(entry.getKey()) && Checks.name(entry.getValue())
                         && !Set.of("asset_id", "request_key").contains(entry.getValue())), "Invalid operation query mapping.");
+        Checks.demand(assetQuery == null || (Checks.asset(assetQuery)
+                        && definition.query().keySet().stream().noneMatch(assetQuery::equalsIgnoreCase)),
+                "The asset query parameter must have a unique query name.");
         if (definition.writes()) {
             Checks.demand(definition.body() != null && !definition.body().isEmpty() && definition.body().size() <= 16
                     && definition.body().entrySet().stream().allMatch(entry -> Checks.name(entry.getKey())
@@ -160,7 +168,7 @@ public class OperationCatalog {
         Definition stable = new Definition(definition.key(), definition.title(), new TreeSet<>(definition.tenants()),
                 definition.origin(), definition.pinnedIpv4(), definition.allowPrivate(), definition.path(),
                 definition.query(), definition.output(), definition.assertionKeyEnv(), definition.credentialEnv(),
-                definition.timeoutMs(), definition.fixture(), definition.mode(), definition.body());
+                definition.timeoutMs(), definition.fixture(), definition.mode(), definition.body(), definition.assetQuery());
         return json.hash(stable);
     }
 
