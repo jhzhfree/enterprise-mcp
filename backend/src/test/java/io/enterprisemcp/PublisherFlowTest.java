@@ -645,9 +645,12 @@ class PublisherFlowTest {
         assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains("WRITE_OUTCOME_UNKNOWN");
         assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains("WRITE_OUTCOME_UNKNOWN");
         assertThat(demo.writeCount()).isEqualTo(calls + 1);
+        String queue = "/write-queue?queue=RECONCILE&service=" + service;
+        assertThat(data(reviewer, "GET", queue, null, 200).at("/items/0/request/state").textValue()).isEqualTo("UNKNOWN");
         var resolved = data(reviewer, "POST", path + "/reconciliation", Map.of("outcome", "APPLIED",
                 "evidence", "The fixture confirms the maintenance request exists"), 200);
         assertThat(resolved.path("state").asText()).isEqualTo("RECONCILED");
+        assertThat(data(reviewer, "GET", queue, null, 200).path("items")).isEmpty();
         assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains("WRITE_RECONCILED");
         var newer = writeArgs();
         assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, newer).toString()).contains("WRITE_APPROVAL_REQUIRED");
@@ -657,6 +660,85 @@ class PublisherFlowTest {
                 + "/decision", reviewWrite(pending), 409);
         assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, newer).toString()).contains("WRITE_REQUEST_STALE");
         assertThat(demo.writeCount()).isEqualTo(calls + 1);
+    }
+
+    @Test
+    void crossServiceWriteQueueFiltersByTenantAndEffectiveStateBeforePaging() throws Exception {
+        String service = slug("review-queue");
+        String other = slug("review-queue");
+        Agent acme = agent(author);
+        Agent nova = agent(novaAuthor);
+        for (String slug : List.of(other, service)) {
+            setupDraft(author, slug, "guide", List.of(writeTool()));
+            publish(author, reviewer, slug, "1.0.0", 1, 0);
+            grant(author, slug, acme, List.of(writeScope()));
+        }
+        setupDraft(novaAuthor, service, "guide", List.of(writeTool()));
+        publish(novaAuthor, novaReviewer, service, "1.0.0", 1, 0);
+        grant(novaAuthor, service, nova, List.of(writeScope()));
+
+        JsonNode older = pendingWrite("acme", reviewer, other, acme);
+        JsonNode newer = pendingWrite("acme", reviewer, service, acme);
+        String expiredId = pendingWrite("acme", reviewer, service, acme).path("id").textValue();
+        jdbc.update("UPDATE emp_write_request SET expires_at=UTC_TIMESTAMP(6) WHERE tenant='acme' AND id=?", expiredId);
+        JsonNode foreign = pendingWrite("nova", novaReviewer, service, nova);
+        String review = "/write-queue?queue=REVIEW";
+        String filtered = review + "&service=" + service;
+        request(port, author, "GET", API + review, null, 403);
+        request(port, auditor, "GET", API + review, null, 403);
+        request(port, acme.secret(), "GET", API + review, null, 403);
+        assertThat(json(request(port, reviewer, "GET", API + "/write-queue", null, 400)).path("code").textValue())
+                .isEqualTo("INVALID_REQUEST");
+        request(port, reviewer, "GET", API + "/write-queue?queue=invalid", null, 400);
+        request(port, reviewer, "GET", API + review + "&limit=101", null, 422);
+        request(port, reviewer, "GET", API + review + "&before=0", null, 422);
+        request(port, reviewer, "GET", API + review + "&service=INVALID", null, 422);
+        JsonNode first = data(reviewer, "GET", review + "&limit=1", null, 200);
+        assertThat(first.path("items")).hasSize(1);
+        assertThat(first.at("/items/0/service").textValue()).isEqualTo(service);
+        assertThat(first.at("/items/0/request")).isEqualTo(newer);
+        assertThat(first.toString()).doesNotContain("arguments", "Schedule inspection");
+        String cursor = first.path("nextCursor").textValue();
+        assertThat(cursor).isEqualTo(newer.path("cursor").textValue());
+        JsonNode second = data(reviewer, "GET", review + "&limit=1&before=" + cursor, null, 200);
+        assertThat(second.at("/items/0/service").textValue()).isEqualTo(other);
+        assertThat(second.at("/items/0/request")).isEqualTo(older);
+        JsonNode onlyService = data(reviewer, "GET", filtered + "&limit=1", null, 200);
+        assertThat(onlyService.path("items")).isEqualTo(first.path("items"));
+        assertThat(onlyService.path("nextCursor").isNull()).isTrue();
+        assertThat(data(novaReviewer, "GET", filtered, null, 200).at("/items/0/request")).isEqualTo(foreign);
+
+        String base = MANAGE + service + "/write-requests/";
+        data(reviewer, "POST", base + newer.path("id").textValue() + "/decision",
+                Map.of("approve", false, "payloadHash", newer.path("payloadHash").textValue(), "note", "Maintenance postponed"), 200);
+        assertThat(data(reviewer, "GET", filtered, null, 200).path("items")).isEmpty();
+
+        String stalledId = pendingWrite("acme", reviewer, service, acme).path("id").textValue();
+        String runningId = pendingWrite("acme", reviewer, service, acme).path("id").textValue();
+        jdbc.update("""
+                UPDATE emp_write_request SET state='EXECUTING', started_at=UTC_TIMESTAMP(6) - INTERVAL 31 SECOND
+                WHERE tenant='acme' AND id=?
+                """, stalledId);
+        jdbc.update("""
+                UPDATE emp_write_request SET state='EXECUTING', started_at=UTC_TIMESTAMP(6)
+                WHERE tenant='acme' AND id=?
+                """, runningId);
+        String reconcile = "/write-queue?queue=RECONCILE&service=" + service;
+        JsonNode uncertain = data(reviewer, "GET", reconcile + "&limit=1", null, 200);
+        assertThat(uncertain.path("items")).hasSize(1);
+        assertThat(uncertain.at("/items/0/request/id").textValue()).isEqualTo(stalledId);
+        assertThat(uncertain.at("/items/0/request/state").textValue()).isEqualTo("UNKNOWN");
+        assertThat(uncertain.path("nextCursor").isNull()).isTrue();
+        data(reviewer, "POST", base + stalledId + "/reconciliation",
+                Map.of("outcome", "NOT_APPLIED", "evidence", "Ticket search found no matching maintenance"), 200);
+        assertThat(data(reviewer, "GET", reconcile, null, 200).path("items")).isEmpty();
+    }
+
+    private JsonNode pendingWrite(String tenant, String approver, String service, Agent agent) throws Exception {
+        var response = call(port, tenant, service, agent.secret(), WRITE_TOOL, writeArgs());
+        var row = data(approver, "GET", MANAGE + service + "/write-requests", null, 200).at("/items/0");
+        assertThat(response.toString()).contains("WRITE_APPROVAL_REQUIRED", row.path("id").textValue());
+        return row;
     }
 
     private HttpResponse<String> dpop(int listener, String path, String access, String proof) throws Exception {

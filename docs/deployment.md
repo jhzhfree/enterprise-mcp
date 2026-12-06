@@ -82,6 +82,12 @@ docker compose --env-file .local/database.env stop database
 
 API 使用 `GET /api/admin/v1/audit` 查询，使用 `GET /api/admin/v1/audit/export` 取得导出数据。续页传入上一页返回的 `nextCursor` 作为 `before`，复用原筛选条件。控制台下载文件对应导出响应的 `data` 字段。[管理 API 契约](openapi.yaml)
 
+## 跨服务审批
+
+审核人在 **跨服务审批** 查看本租户的写入申请。**待审核** 列出未过期的申请。**待对账** 列出结果不确定的申请，包括执行已满 30 秒的请求。可输入完整的服务标识缩小范围。打开申请可核对参数并作出审批决定，或记录外部执行结果与证据。
+
+API 使用 `GET /api/admin/v1/write-queue`，必填 `queue=REVIEW` 或 `queue=RECONCILE`，可选 `service` 精确筛选。响应包含服务标识和请求摘要。每页默认 50 条，最多 100 条。续页使用原筛选条件，并将 `nextCursor` 原样传为 `before`。[管理 API 契约](openapi.yaml)
+
 ## 运维边界
 
 验证版在启动时执行 Flyway 迁移，业务授权查询依赖主库。迁移回滚和线上版本回滚是两个操作。前者需在升级前验证兼容性、备份和恢复，后者仅切换已有服务快照。部署多个实例时应使用同一配置目录及 pepper、主库和一致的可信时间源。操作目录中变更同一 key 可能导致旧实例仍持有原目录；涉及出站目标变更时先停用受影响服务，再统一部署和重审候选。

@@ -1228,6 +1228,69 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/IdentityChange'
+  /write-queue:
+    get:
+      summary: 分页查询跨服务审批队列
+      description: 仅审核人可查询本租户的请求摘要。结果按申请序号倒序排列。
+      parameters:
+      - name: queue
+        in: query
+        required: true
+        description: REVIEW 返回未过期的待审核申请。RECONCILE 返回结果不确定或执行已满 30 秒的申请。
+        schema:
+          type: string
+          enum: [REVIEW, RECONCILE]
+      - name: service
+        in: query
+        description: 按服务标识精确筛选。
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: before
+        in: query
+        description: 上一页返回的 nextCursor。续页沿用原筛选条件。
+        schema:
+          type: string
+          pattern: ^[1-9][0-9]*$
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-Id:
+              description: 服务端生成的请求追踪标识
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WriteQueuePage'
+                  requestId:
+                    type: string
+                    format: uuid
+                required:
+                - data
+                - requestId
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /services/{slug}/write-requests:
     get:
       summary: 分页查看业务审批台账
@@ -2520,6 +2583,30 @@ components:
         nextCursor:
           oneOf:
           - type: string
+          - type: 'null'
+      required:
+      - items
+      - nextCursor
+    WriteQueuePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              service:
+                type: string
+                pattern: ^[a-z][a-z0-9-]{2,62}$
+              request:
+                $ref: '#/components/schemas/WriteRequest'
+            required:
+            - service
+            - request
+        nextCursor:
+          oneOf:
+          - type: string
+            pattern: ^[1-9][0-9]*$
           - type: 'null'
       required:
       - items

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Activity, ArrowRight, Boxes, GitBranch, KeyRound, Layers3, LogOut, Radio, ScrollText, ShieldCheck } from '@lucide/vue'
+import { Activity, ArrowRight, Boxes, ClipboardCheck, GitBranch, KeyRound, Layers3, LogOut, Radio, ScrollText, ShieldCheck } from '@lucide/vue'
 import { apiWith, describeError } from './api'
 import type { Actor } from './types'
 import { roleNames } from './types'
@@ -9,21 +9,24 @@ import OperationsView from './views/OperationsView.vue'
 import ServicesView from './views/ServicesView.vue'
 import ServiceView from './views/ServiceView.vue'
 import SubjectsView from './views/SubjectsView.vue'
+import WriteQueueView from './views/WriteQueueView.vue'
 
 const actor = ref<Actor>()
 const bearer = ref('')
 const entry = ref('')
 const loginError = ref('')
 const signingIn = ref(false)
-const current = ref<'services' | 'operations' | 'subjects' | 'audit'>('services')
+const current = ref<'services' | 'operations' | 'subjects' | 'writeQueue' | 'audit'>('services')
 const selectedService = ref('')
 const api = computed(() => apiWith(bearer.value))
 const menu = [
   { id: 'services', label: 'MCP 服务', icon: Layers3 },
   { id: 'operations', label: '后端操作', icon: Boxes },
   { id: 'subjects', label: '主体与凭证', icon: KeyRound },
+  { id: 'writeQueue', label: '跨服务审批', icon: ClipboardCheck },
   { id: 'audit', label: '审计日志', icon: ScrollText },
 ] as const
+const visibleMenu = computed(() => menu.filter(item => item.id !== 'writeQueue' || actor.value?.role === 'REVIEWER'))
 
 async function signIn() {
   loginError.value = ''
@@ -94,7 +97,7 @@ function navigate(view: typeof current.value) {
       </button>
       <div class="nav-section">工作区</div>
       <nav aria-label="控制台导航">
-        <button v-for="item in menu" :key="item.id" type="button" :class="{ 'nav-active': current === item.id }"
+        <button v-for="item in visibleMenu" :key="item.id" type="button" :class="{ 'nav-active': current === item.id }"
           :aria-current="current === item.id ? 'page' : undefined" @click="navigate(item.id)">
           <component :is="item.icon" :size="18" />{{ item.label }}
         </button>
@@ -118,6 +121,7 @@ function navigate(view: typeof current.value) {
         <ServicesView v-else-if="current === 'services'" :api="api" :can-write="actor.role === 'AUTHOR'" @open="selectedService = $event" />
         <OperationsView v-else-if="current === 'operations'" :api="api" />
         <SubjectsView v-else-if="current === 'subjects'" :api="api" :can-write="actor.role === 'AUTHOR'" />
+        <WriteQueueView v-else-if="current === 'writeQueue' && actor.role === 'REVIEWER'" :api="api" />
         <AuditView v-else :api="api" />
       </main>
     </div>

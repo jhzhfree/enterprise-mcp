@@ -1,6 +1,8 @@
 package io.enterprisemcp.runtime;
 
 import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.WriteLedger.Queue;
+import io.enterprisemcp.runtime.WriteLedger.QueueItem;
 import io.enterprisemcp.runtime.WriteRequest.Outcome;
 import io.enterprisemcp.runtime.WriteRequest.State;
 import java.sql.ResultSet;
@@ -8,6 +10,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -30,6 +33,26 @@ class WriteRequestStore {
         return jdbc.query("SELECT " + SUMMARY + """
                 FROM emp_write_request WHERE tenant=? AND service=? AND seq<? ORDER BY seq DESC LIMIT ?
                 """, this::summary, tenant, service, before, limit);
+    }
+
+    List<QueueItem> queue(String tenant, Queue queue, String service, long before, int limit, Instant asOf) {
+        var sql = new StringBuilder("SELECT service," + SUMMARY + " FROM emp_write_request WHERE tenant=? AND seq<?");
+        var parameters = new ArrayList<Object>(List.of(tenant, before));
+        if (service != null) {
+            sql.append(" AND service=?");
+            parameters.add(service);
+        }
+        if (queue == Queue.REVIEW) {
+            sql.append(" AND state='PENDING' AND expires_at>?");
+            parameters.add(LocalDateTime.ofInstant(asOf, ZoneOffset.UTC));
+        } else {
+            sql.append(" AND state IN ('UNKNOWN','EXECUTING') AND (state='UNKNOWN' OR started_at<=?)");
+            parameters.add(LocalDateTime.ofInstant(WriteRequest.executionCutoff(asOf), ZoneOffset.UTC));
+        }
+        sql.append(" ORDER BY seq DESC LIMIT ?");
+        parameters.add(limit);
+        return jdbc.query(sql.toString(), (rs, row) -> new QueueItem(rs.getString("service"), summary(rs, row).at(asOf)),
+                parameters.toArray());
     }
 
     Stored get(String tenant, String service, String id, boolean lock) {

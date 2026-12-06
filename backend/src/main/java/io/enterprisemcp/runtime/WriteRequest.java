@@ -9,11 +9,15 @@ public record WriteRequest(String cursor, String id, String subject, String tool
     public enum State { PENDING, APPROVED, REJECTED, EXECUTING, SUCCEEDED, UNKNOWN, RECONCILED, EXPIRED }
     public enum Outcome { APPLIED, NOT_APPLIED }
 
+    static Instant executionCutoff(Instant now) {
+        return now.minusSeconds(30);
+    }
+
     State effectiveState(Instant now) {
         if ((state == State.PENDING || state == State.APPROVED) && !expiresAt.isAfter(now)) {
             return State.EXPIRED;
         }
-        if (state == State.EXECUTING && !startedAt.plusSeconds(30).isAfter(now)) {
+        if (state == State.EXECUTING && !startedAt.isAfter(executionCutoff(now))) {
             return State.UNKNOWN;
         }
         return state;

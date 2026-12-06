@@ -11,6 +11,8 @@ import io.enterprisemcp.runtime.WriteRequest.State;
 import io.enterprisemcp.store.PublisherStore;
 import io.enterprisemcp.store.PublisherStore.ServicePointer;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
@@ -23,6 +25,8 @@ public class WriteLedger {
 
     public record Detail(WriteRequest request, JsonNode arguments) {}
     record Reservation(WriteRequest request, JsonNode approvedArguments, JsonNode previousResult) {}
+    public enum Queue { REVIEW, RECONCILE }
+    public record QueueItem(String service, WriteRequest request) {}
 
     private final WriteRequestStore requests;
     private final PublisherStore store;
@@ -96,6 +100,18 @@ public class WriteLedger {
         List<WriteRequest> rows = requests.list(actor.actor().tenant(), service, before, limit + 1);
         List<WriteRequest> items = rows.subList(0, Math.min(limit, rows.size())).stream().map(row -> row.at(clock.instant())).toList();
         return new Page<>(items, rows.size() > limit ? items.getLast().cursor() : null);
+    }
+
+    public Page<QueueItem> queue(RequestContext request, Queue queue, String service, long before, int limit) {
+        request.actor().require(Role.REVIEWER);
+        Checks.demand(queue != null && before > 0 && limit > 0 && limit <= 100, "Invalid write queue page.");
+        Checks.demand(service == null || Checks.slug(service), "Invalid service filter.");
+        Instant asOf = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        List<QueueItem> rows = requests.queue(request.actor().tenant(), queue, service, before, limit + 1, asOf);
+        if (rows.size() <= limit) {
+            return new Page<>(rows, null);
+        }
+        return new Page<>(rows.subList(0, limit), rows.get(limit - 1).request().cursor());
     }
 
     public Detail detail(RequestContext actor, String service, String id) {

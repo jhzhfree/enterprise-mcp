@@ -38,7 +38,7 @@ node scripts/agent-example.mjs SERVER-001
 unset EMP_AGENT_KEY
 ```
 
-若要在本机启用 Modern 端点和维护工单样例，使用 `EMP_MODERN_ENABLED=true EMP_ENABLE_WRITES=true ./scripts/dev`。通过 **能力草稿 → 加入维护工单示例** 配置工具，向 Agent 单独授予申请写入权限。Agent 首次调用提交申请，审核人在 **业务审批** 查看并批准。Agent 用同一 `request_key` 和参数重新调用，由平台认领一次业务写入。
+若要在本机启用 Modern 端点和维护工单样例，使用 `EMP_MODERN_ENABLED=true EMP_ENABLE_WRITES=true ./scripts/dev`。通过 **能力草稿 → 加入维护工单示例** 配置工具，向 Agent 单独授予申请写入权限。Agent 首次调用提交申请，审核人在 **跨服务审批** 或服务内的 **业务审批** 查看并批准。Agent 用同一 `request_key` 和参数重新调用，由平台认领一次业务写入。[审批工作台使用说明](docs/deployment.md#跨服务审批)
 
 在 **能力草稿 → 导入 OpenAPI** 上传模拟库存契约，预览匹配的工具和输出字段。选择条目加入草稿后，可沿用上述保存、测试和发布步骤。[库存契约](docs/examples/inventory.openapi.json) · [导入规则](docs/deployment.md#从-openapi-导入工具草稿)
 
