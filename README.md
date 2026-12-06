@@ -2,7 +2,7 @@
 
 企业 MCP 服务发布管理平台。开发者将预登记业务操作、静态资料和提示词配置成 MCP 服务，审核人批准冻结的候选版本，Agent 凭独立凭证和明确的数据范围访问活动版本。控制面、运行面和审计使用同一 MySQL 主库。
 
-**V1.2.0** 支持审计组合查询、同请求追踪和 JSON 导出。平台还支持将已登记只读操作从 OpenAPI 导入草稿，通过 Legacy 2025-11-25 或 Modern 2026-07-28 供 Agent 调用，并提供 OAuth/DPoP、审批写入与版本回滚。[生产部署](docs/production.md)
+**V1.3.0** 提供可下载的接入配置、Node.js / TypeScript 客户端、授权预检、发布影响分析和跨服务审批工作台。Agent 可通过 Legacy 2025-11-25 或 Modern 2026-07-28 接入，使用部署启用的 API Key 或 OAuth / DPoP。[正式版本](https://github.com/jhzhfree/enterprise-mcp/releases/tag/v1.3.0) · [生产部署](docs/production.md)
 
 ## 从零启动
 
@@ -79,7 +79,7 @@ EMP_LOAD_SECONDS=60 ./scripts/verify-release
 ./scripts/package-release
 ```
 
-指定 `EMP_UPGRADE_REF=8ba8ab12497a036a2413f702c4285f4a274dffc1` 可加测从最初版本迁移，并核对原发布的授权和 REST 绑定。打包命令输出 JAR、容器、部署文件、SBOM 和 SHA-256 清单。
+指定 `EMP_UPGRADE_REF=v1.2.0` 可演练从上一正式版升级，并核对已发布的能力、授权和 REST 绑定。打包命令输出 JAR、容器、部署文件、源码 ZIP、Node.js 客户端安装包、SBOM 和 SHA-256 清单。
 
 ## 文档
 

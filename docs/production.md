@@ -6,12 +6,12 @@
 
 ```sh
 sha256sum --check SHA256SUMS
-docker load -i enterprise-mcp-image-linux-amd64-1.2.0.tar.gz
-tar -xzf enterprise-mcp-deployment-1.2.0.tar.gz
+docker load -i enterprise-mcp-image-linux-amd64-1.3.0.tar.gz
+tar -xzf enterprise-mcp-deployment-1.3.0.tar.gz
 cp deploy/publisher.env.example publisher.env
 ```
 
-`BUILD-METADATA` 记录构建版本、Git 提交和镜像标识。前端 SBOM 保留所有锁定的构建与运行依赖，包括平台可选包。资源假定已有 MySQL 8.4、受信任的证书和目标私有网络。镜像以 UID/GID `10001:10001` 运行。部署时给该用户对配置与密钥文件的最小读权限，目录以只读方式挂载。
+`BUILD-METADATA` 记录构建版本、Git 提交、镜像标识与客户端安装包名。SHA-256 清单覆盖源码 ZIP 和 Node.js 客户端。前端 SBOM 保留所有锁定的构建与运行依赖，包括平台可选包。生产部署使用 MySQL 8.4、受信任的证书和目标私有网络。镜像以 UID/GID `10001:10001` 运行。部署时给该用户对配置与密钥文件的最小读权限，目录以只读方式挂载。
 
 ## 配置并启动
 
@@ -52,7 +52,7 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 
 ## 受控业务写入
 
-基线连接器的路径、固定目标和结果投影规则见本地设计文档。开启 `EMP_ENABLE_WRITES=true` 前，应对受信后端验证独立数据授权、可信签名和可查询的幂等执行记录。为写入定义增加 `"mode": "APPROVED_WRITE"` 与 `body` 显式映射。例如 `{"note":"note"}` 表示将已验证同名业务参数投影到请求体。路径参数仍为 `{asset}`，只允许指定过的固定 POST。所有写入 Tool 必须要求 `request_key`。
+基线连接器的路径、固定目标和结果投影规则见本地设计文档。开启 `EMP_ENABLE_WRITES=true` 前，应对受信后端验证独立数据授权、可信签名和可查询的幂等执行记录。为写入定义增加 `"mode": "APPROVED_WRITE"` 与 `body` 显式映射。例如 `{"note":"note"}` 表示将已验证同名业务参数投影到请求体。资产编号可用 `{asset}` 路径占位符或 `assetQuery` 绑定。写入使用已登记的固定 POST 并要求 `request_key`。
 
 平台发送 `Idempotency-Key` 并在签名断言中增加 `operationId`。业务接收方核对两者一致，对同一键加唯一约束并校验请求语义。审批与实际调用之间可能经历 MySQL 成功提交、业务已执行但响应丢失等情况。已经认领的请求由审核人与下游对账，发布回滚只切换快照。
 
@@ -60,6 +60,7 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 
 - 上线前在副本数据库验证 Flyway。应用运行期间始终连接主库进行权限和状态判断。按滚动计划升级全部应用实例，先构建备份并留出回退窗口。允许关闭自动 Flyway 后由部署流程预先迁移。
 - V1.2.0 的 Flyway V5 为审计表构建请求 ID 和时间索引。升级演练应按实际审计数据量记录索引构建时间和磁盘占用。
+- V1.3.0 的 Flyway V6 为跨服务审批队列创建租户、状态和序号索引。升级前可以用 `EMP_UPGRADE_REF=v1.2.0 ./scripts/verify-release` 演练上一正式版的升级和恢复。
 - 对 MySQL 使用一致性备份，例如由 DBA 使用受控连接执行带 `--single-transaction --no-tablespaces --set-gtid-purged=OFF` 的逻辑导出，附带恢复策略和备份校验。恢复到专用数据库后核对权限、活动版本、审核及审计记录。
 - 灾备恢复先保持写入开关关闭。保留与数据对应的 workflow 加密密钥、Key pepper、连接器配置及可信根。结合外部系统记录复核审批、已经认领的请求及备份时点后的业务副作用，再按运营流程恢复写入。
 - 业务 HTTP 与指标端区分。监控请求成功数、数据源连接池、readiness、`emp_mcp_actions_seconds` 与下游失败码。指标标签只使用系统动作和结果码。审计与写入台账需按组织政策备份、限制访问与归档。

@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import local
 
 SERVICE = "release-inspection"
+AGENT = "release-smoke-agent"
 URI = "emp://release/backup-guide"
 TEXT = "MCP release smoke and recovery fixture"
 API = "/api/admin/v1"
@@ -103,10 +104,9 @@ def seed(client, work, use_demo):
         "manifestHash": release["manifestHash"], "approve": True, "note": "Fresh isolated release database",
     })
     client.admin(author, "POST", candidate + "/activate", {"manifestHash": release["manifestHash"], "expectedEpoch": 0})
-    agent = "release-smoke-agent"
-    client.admin(author, "POST", "/subjects", {"slug": agent, "name": "Release smoke Agent"}, 201)
-    issued = client.admin(author, "POST", f"/subjects/{agent}/api-keys", {"days": 1}, 201)
-    client.admin(author, "PUT", service + "/grants/" + agent,
+    client.admin(author, "POST", "/subjects", {"slug": AGENT, "name": "Release smoke Agent"}, 201)
+    issued = client.admin(author, "POST", f"/subjects/{AGENT}/api-keys", {"days": 1}, 201)
+    client.admin(author, "PUT", service + "/grants/" + AGENT,
                  {"expectedPolicyEpoch": 0, "connect": True, "capabilities": scopes})
     (work / STATE_FILE).write_text(json.dumps({"agent": issued["secret"], "release": release["id"]}))
     print("Seeded an independently reviewed release and scoped Agent.", flush=True)
@@ -115,6 +115,25 @@ def seed(client, work, use_demo):
 def schema(fields):
     return {"type": "object", "properties": {key: {"type": value} for key, value in fields.items()},
             "required": list(fields), "additionalProperties": False}
+
+
+def check_onboarding(client, author, release_id):
+    service = f"/services/{SERVICE}"
+    profile = client.admin(author, "GET", service + "/connection-profile")
+    routes = [(item["protocol"], item["path"]) for item in profile["endpoints"]]
+    if profile["origin"] != client.base or routes != [("legacy", LEGACY), ("modern", MODERN)]:
+        raise RuntimeError("The connection profile differs from the production endpoints")
+
+    grants = client.admin(author, "GET", service + f"/grants/{AGENT}/check")
+    resource = next((item for item in grants["capabilities"] if item["kind"] == "RESOURCE" and item["key"] == URI), None)
+    if (grants["releaseId"] != release_id or grants["connectionIssues"] or resource is None
+            or resource["discovery"] != "ALLOWED" or resource["invocation"] != "ALLOWED"):
+        raise RuntimeError("The authorization report differs from the restored grant")
+
+    impact = client.admin(author, "GET", service + f"/releases/{release_id}/impact")
+    if impact["baseline"]["id"] != release_id or impact["target"]["id"] != release_id or impact["changes"]:
+        raise RuntimeError("The release impact report differs from the restored active version")
+    print("Verified connection profile, authorization preflight and release impact over HTTPS.", flush=True)
 
 
 def check(client, work, modern, use_demo):
@@ -134,6 +153,7 @@ def check(client, work, modern, use_demo):
         data = client.rpc(key, "resources/read", {"uri": URI}, modern=True)
         if data["contents"][0]["text"] != TEXT:
             raise RuntimeError("The Modern resource differs from Legacy")
+        check_onboarding(client, author, state["release"])
     if use_demo:
         data = client.rpc(key, "tools/call", {"name": "server_disk_usage", "arguments": {"asset_id": "SERVER-001"}})
         if data["structuredContent"]["usage_percent"] != 68:

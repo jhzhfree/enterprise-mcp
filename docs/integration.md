@@ -29,12 +29,13 @@
 
 ### 软件内嵌
 
-从源码构建可离线安装的 Node.js 22.12+ 包。直接从源码目录运行时也可以导入 `integrations/node/client.mjs`。
+Node.js 22.12+ 应用可下载 GitHub Release 随附的客户端安装包并离线安装。源码目录中的 `integrations/node/client.mjs` 支持直接导入。[获取正式版安装包](https://github.com/jhzhfree/enterprise-mcp/releases/tag/v1.3.0)
 
 ```bash
-npm pack ./integrations/node
-npm install ./enterprise-mcp-publisher-client-0.2.0.tgz
+npm install --offline ./enterprise-mcp-publisher-client-0.2.0.tgz
 ```
+
+从源码构建安装包时，在仓库根目录运行 `npm pack ./integrations/node`。
 
 ```typescript
 import { EnterpriseMcpClient } from '@enterprise-mcp-publisher/client'

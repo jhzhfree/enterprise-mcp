@@ -13,10 +13,12 @@ fi
 emp_revision="$(git rev-parse HEAD)"
 emp_arch="$(docker version --format '{{.Server.Arch}}')"
 emp_image="enterprise-mcp:$emp_version"
+emp_work="$(mktemp -d)"
+trap 'rm -rf -- "$emp_work"' EXIT
 docker build --build-arg "APP_VERSION=$emp_version" --build-arg "APP_REVISION=$emp_revision" -t "$emp_image" .
 mvn -B -ntp -f backend/pom.xml org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom
 npm --prefix frontend sbom --package-lock-only --sbom-format=cyclonedx --sbom-type=application >"$emp_out/console.cdx.json"
-python3 - "$emp_out" <<'PYTHON'
+python3 - "$emp_out" "$emp_version" <<'PYTHON'
 import json
 import sys
 from pathlib import Path
@@ -34,6 +36,9 @@ if missing:
 print(f"Backend SBOM accounts for all {len(libraries)} packaged libraries.")
 
 lock = json.loads(Path("frontend/package-lock.json").read_text())
+console = json.loads(Path("frontend/package.json").read_text())
+if any(version != sys.argv[2] for version in (console["version"], lock["version"], lock["packages"][""]["version"])):
+    raise SystemExit("The console package and lock must match the release version")
 bill = json.loads((output / "console.cdx.json").read_text())
 packages = {(package.get("name") or path.rsplit("node_modules/", 1)[-1], package["version"])
             for path, package in lock["packages"].items() if path and package.get("version")}
@@ -46,14 +51,36 @@ print(f"Frontend SBOM accounts for all {len(packages)} locked packages.")
 PYTHON
 cp backend/target/bom.json "$emp_out/backend.cdx.json"
 cp backend/target/enterprise-mcp.jar "$emp_out/enterprise-mcp-$emp_version.jar"
-tar -czf "$emp_out/enterprise-mcp-deployment-$emp_version.tar.gz" deploy docs README.md
+git archive --format=tar.gz --output="$emp_out/enterprise-mcp-deployment-$emp_version.tar.gz" \
+    "$emp_revision" deploy docs README.md integrations/python/inventory_adapter.py
+git archive --format=zip --prefix="enterprise-mcp-$emp_version/" \
+    --output="$emp_out/enterprise-mcp-source-$emp_version.zip" "$emp_revision"
+git archive "$emp_revision" integrations/node | tar -x -C "$emp_work"
+emp_client="$(npm pack --ignore-scripts --silent --pack-destination "$emp_out" "$emp_work/integrations/node")"
+mkdir "$emp_work/consumer"
+npm --prefix "$emp_work/consumer" install --offline --ignore-scripts --no-audit --no-fund --no-package-lock \
+    "$emp_out/$emp_client" >/dev/null
+(
+    cd "$emp_work/consumer"
+    ./node_modules/.bin/emp-mcp --help >/dev/null
+    test -x ./node_modules/.bin/emp-mcp-stdio
+    node --input-type=module <<'JAVASCRIPT'
+import assert from 'node:assert/strict'
+import { EnterpriseMcpClient, resolveConnectionProfile } from '@enterprise-mcp-publisher/client'
+
+assert.equal(typeof EnterpriseMcpClient, 'function')
+assert.equal(typeof resolveConnectionProfile, 'function')
+JAVASCRIPT
+)
+printf 'Verified offline installation of %s.\n' "$emp_client"
 docker save "$emp_image" | gzip -n >"$emp_out/enterprise-mcp-image-linux-$emp_arch-$emp_version.tar.gz"
-printf 'version=%s\nrevision=%s\nimage=%s\narchitecture=linux/%s\n' \
-    "$emp_version" "$emp_revision" "$(docker image inspect "$emp_image" --format '{{.Id}}')" "$emp_arch" >"$emp_out/BUILD-METADATA"
+printf 'version=%s\nrevision=%s\nimage=%s\narchitecture=linux/%s\nclient_package=%s\n' \
+    "$emp_version" "$emp_revision" "$(docker image inspect "$emp_image" --format '{{.Id}}')" "$emp_arch" "$emp_client" >"$emp_out/BUILD-METADATA"
 (
     cd "$emp_out"
     sha256sum backend.cdx.json console.cdx.json BUILD-METADATA \
         "enterprise-mcp-$emp_version.jar" "enterprise-mcp-deployment-$emp_version.tar.gz" \
-        "enterprise-mcp-image-linux-$emp_arch-$emp_version.tar.gz" >SHA256SUMS
-    sha256sum --check SHA256SUMS
+        "enterprise-mcp-image-linux-$emp_arch-$emp_version.tar.gz" \
+        "enterprise-mcp-source-$emp_version.zip" "$emp_client" >SHA256SUMS
+    sha256sum --strict --check SHA256SUMS
 )

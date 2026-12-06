@@ -51,7 +51,7 @@ jobs:
         run: npm audit --audit-level=high
       - name: Verify release container, upgrade and recovery
         env:
-          EMP_UPGRADE_REF: 8ba8ab12497a036a2413f702c4285f4a274dffc1
+          EMP_UPGRADE_REF: ${{ startsWith(github.ref, 'refs/tags/v') && 'v1.2.0' || '8ba8ab12497a036a2413f702c4285f4a274dffc1' }}
         run: |
           log="$(mktemp)"
           if ! ./scripts/verify-release >"$log" 2>&1; then
@@ -101,7 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd publisher-release && sha256sum --check SHA256SUMS)
+          (cd publisher-release && sha256sum --strict --check SHA256SUMS)
           test "v$(sed -n 's/^version=//p' publisher-release/BUILD-METADATA)" = "$GITHUB_REF_NAME"
           test "$(sed -n 's/^revision=//p' publisher-release/BUILD-METADATA)" = "$(git rev-parse HEAD)"
           notes="docs/releases/$GITHUB_REF_NAME.md"
