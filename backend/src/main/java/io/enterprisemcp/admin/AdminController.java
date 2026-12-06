@@ -136,6 +136,11 @@ public class AdminController {
         return answer(request, store.frozen(tenant(request), slug, id));
     }
 
+    @GetMapping("/services/{slug}/releases/{id}/impact")
+    Envelope releaseImpact(HttpServletRequest request, @PathVariable String slug, @PathVariable String id) {
+        return answer(request, admin.releaseImpact(context(request), slug, id));
+    }
+
     @PostMapping("/services/{slug}/releases")
     @ResponseStatus(HttpStatus.CREATED)
     Envelope freeze(HttpServletRequest request, @PathVariable String slug, @RequestBody Freeze form) {

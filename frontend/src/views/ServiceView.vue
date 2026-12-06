@@ -130,7 +130,7 @@ onMounted(load)
     <DraftEditor v-else-if="selected === 'draft'" :key="service.draftVersion" :api="api" :service="service" :operations="operations"
       :report="report" :can-write="actor.role === 'AUTHOR'" @saved="onSaved" @tested="report = $event" />
     <ReleasePanel v-else-if="selected === 'release'" :api="api" :actor="actor" :service="service" :report="report"
-      :active="active" @changed="load" @open-draft="selected = 'draft'" />
+      @changed="load" @open-draft="selected = 'draft'" />
     <AccessPanel v-else-if="selected === 'access'" :api="api" :service="service" :capabilities="grantCapabilities"
       :operations="operations" :can-write="actor.role === 'AUTHOR'" />
     <WriteRequestsPanel v-else :api="api" :service="service" :reviewer="actor.role === 'REVIEWER'" />

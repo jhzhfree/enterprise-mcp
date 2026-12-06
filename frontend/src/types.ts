@@ -106,6 +106,23 @@ export interface FrozenRelease {
   manifest: { draft: Draft; operationFingerprints: Record<string, string> }
 }
 
+export type ImpactSeverity = 'BREAKING' | 'REVIEW' | 'COMPATIBLE'
+export type ImpactReason = 'CAPABILITY_ADDED' | 'CAPABILITY_REMOVED' | 'INPUT_REMOVED' | 'INPUT_REQUIRED' | 'INPUT_NARROWED'
+  | 'INPUT_OPTIONAL_ADDED' | 'INPUT_DEFAULT_CHANGED' | 'OUTPUT_ADDED' | 'OUTPUT_REMOVED' | 'OUTPUT_OPTIONAL'
+  | 'OUTPUT_WIDENED' | 'OUTPUT_REQUIRED' | 'OUTPUT_NARROWED' | 'BINDING_CHANGED' | 'CONTENT_CHANGED' | 'DEFINITION_UPDATED'
+
+export interface ReleaseImpact {
+  service: string
+  baseline: { id: string; version: string } | null
+  target: { id: string; version: string }
+  activationEpoch: number
+  policyEpoch: number
+  instructionsChanged: boolean
+  unavailableTargets: { kind: Kind; key: string }[]
+  changes: { kind: Kind; key: string; title: string; severity: ImpactSeverity; grantedAgents: number
+    findings: { severity: ImpactSeverity; reason: ImpactReason; field: string | null }[] }[]
+}
+
 export interface Operation {
   key: string
   title: string

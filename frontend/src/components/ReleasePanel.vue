@@ -2,11 +2,12 @@
 import { computed, onMounted, ref } from 'vue'
 import { CheckCircle2, CirclePause, ClipboardCheck, GitBranch, History, Rocket, ShieldCheck } from '@lucide/vue'
 import { type Api, describeError } from '../api'
-import { type Actor, type FrozenRelease, type Release, type Service, type TestReport, kindNames, timeLabel } from '../types'
+import { type Actor, type FrozenRelease, type Release, type ReleaseImpact, type Service, type TestReport, timeLabel } from '../types'
 import Modal from './Modal.vue'
+import ReleaseImpactPanel from './ReleaseImpactPanel.vue'
 
 const props = defineProps<{
-  api: Api; actor: Actor; service: Service; report: TestReport | null; active?: FrozenRelease
+  api: Api; actor: Actor; service: Service; report: TestReport | null
 }>()
 const emit = defineEmits<{ changed: []; 'open-draft': [] }>()
 const path = '/services/' + encodeURIComponent(props.service.slug)
@@ -19,6 +20,8 @@ const dialog = ref<'freeze' | 'review' | 'activate' | 'rollback' | 'suspend' | '
 const selection = ref<Release>()
 const snapshot = ref<FrozenRelease>()
 const evidence = ref<TestReport>()
+const impact = ref<ReleaseImpact>()
+const impactError = ref('')
 const version = ref('1.0.0')
 const note = ref('')
 const formError = ref('')
@@ -26,20 +29,6 @@ const titles = { freeze: '冻结发布候选', review: '审核候选版本', act
   suspend: '变更运行状态', inspect: '查看版本快照' } as const
 const reasonLabel = computed(() => dialog.value === 'freeze' ? '变更摘要' : dialog.value === 'review' ? '审核意见' : '操作理由')
 const reportMatches = computed(() => props.report?.passed && props.report.draftVersion === props.service.draftVersion)
-const changes = computed(() => {
-  const old = new Map(props.active?.manifest.draft.capabilities.map(cap => [cap.kind + ':' + cap.key, cap]) ?? [])
-  const next = snapshot.value?.manifest.draft.capabilities ?? []
-  const list = next.flatMap(cap => {
-    const id = cap.kind + ':' + cap.key
-    const baseline = old.get(id)
-    old.delete(id)
-    if (!baseline) return [{ id, key: cap.key, kind: cap.kind, status: '新增' }]
-    if (JSON.stringify(baseline) !== JSON.stringify(cap)) return [{ id, key: cap.key, kind: cap.kind, status: '修改' }]
-    return []
-  })
-  for (const [id, cap] of old) list.push({ id, key: cap.key, kind: cap.kind, status: '移除' })
-  return list
-})
 
 async function load() {
   error.value = ''
@@ -57,24 +46,28 @@ async function open(mode: NonNullable<typeof dialog.value>, release?: Release) {
   selection.value = release
   snapshot.value = undefined
   evidence.value = undefined
+  impact.value = undefined
+  impactError.value = ''
   formError.value = ''
   note.value = ''
   dialog.value = mode
-  if (release && (mode === 'review' || mode === 'inspect')) {
-    busy.value = true
-    try {
-      const [details, report] = await Promise.all([
-        props.api<FrozenRelease>(path + '/releases/' + release.id),
-        props.api<TestReport>(path + '/tests/' + release.reportId),
-      ])
-      snapshot.value = details
-      evidence.value = report
-    } catch (failure) {
-      formError.value = describeError(failure)
-    } finally {
-      busy.value = false
-    }
+  if (!release) return
+  busy.value = true
+  const releasePath = path + '/releases/' + release.id
+  const details = mode === 'review' || mode === 'inspect' ? Promise.all([
+    props.api<FrozenRelease>(releasePath),
+    props.api<TestReport>(path + '/tests/' + release.reportId),
+  ]) : Promise.resolve(undefined)
+  const [comparison, frozen] = await Promise.allSettled([props.api<ReleaseImpact>(releasePath + '/impact'), details])
+  if (comparison.status === 'fulfilled') impact.value = comparison.value
+  else impactError.value = describeError(comparison.reason)
+  if (frozen.status === 'fulfilled') {
+    snapshot.value = frozen.value?.[0]
+    evidence.value = frozen.value?.[1]
+  } else {
+    formError.value = describeError(frozen.reason)
   }
+  busy.value = false
 }
 
 async function apply(approve?: boolean) {
@@ -84,7 +77,7 @@ async function apply(approve?: boolean) {
   try {
     const release = selection.value
     const releasePath = path + '/releases/' + release?.id
-    const expectedEpoch = props.service.activationEpoch
+    const expectedEpoch = impact.value?.activationEpoch ?? props.service.activationEpoch
     switch (dialog.value) {
       case 'freeze':
         await props.api(path + '/releases', 'POST', {
@@ -180,12 +173,14 @@ onMounted(load)
       <template v-if="snapshot && (dialog === 'review' || dialog === 'inspect')">
         <div><small class="muted">Manifest SHA-256</small><code class="hash">{{ snapshot.release.manifestHash }}</code></div>
         <div class="test-status"><CheckCircle2 :size="17" /> {{ evidence?.cases.length }} 项模拟测试 · {{ evidence?.passed ? '通过' : '失败' }}</div>
-        <div v-if="changes.length"><h3>相对活动版本的能力变更</h3><ul class="compact-list">
-          <li v-for="change in changes" :key="change.id"><code>{{ change.key }}</code><span>{{ kindNames[change.kind] }} · {{ change.status }}</span></li>
-        </ul></div>
         <details class="snapshot-json"><summary>查看冻结配置</summary><pre>{{ JSON.stringify(snapshot.manifest.draft, null, 2) }}</pre></details>
         <p v-if="selection?.reviewNote" class="muted">{{ selection.reviewNote }}</p>
       </template>
+      <ReleaseImpactPanel v-if="impact" :impact="impact" />
+      <p v-if="impactError" class="error" role="alert">发布影响报告加载失败。{{ impactError }}</p>
+      <p v-if="impact && selection && !selection.activatedBefore && selection.baseEpoch !== impact.activationEpoch" class="error">
+        候选基于较早的激活序号。按当前活动版本重新冻结候选后可激活。
+      </p>
       <p v-if="dialog === 'activate'" class="muted">激活后，获授权 Agent 的新请求将读取此版本。</p>
       <p v-if="dialog === 'rollback'" class="muted">回滚会切换活动快照，现有授权与停用状态继续生效。</p>
       <p v-if="dialog === 'suspend'" class="muted">{{ service.suspended ? '恢复后将按现有授权接受新请求。' : '停用后，服务拒绝新请求。' }}</p>

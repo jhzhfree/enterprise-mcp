@@ -565,6 +565,45 @@ paths:
         schema:
           type: string
           format: uuid
+  /services/{slug}/releases/{id}/impact:
+    get:
+      summary: 比较目标发布与当前活动版本
+      description: 本租户管理身份。按同一个快照读取活动发布、目标发布及已保存授权。首次发布的 baseline 为空。
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: 发布影响报告
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ReleaseImpact'
+                  requestId:
+                    type: string
+                    format: uuid
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /services/{slug}/releases/{id}/review:
     post:
       summary: 批准或驳回候选
@@ -2047,6 +2086,86 @@ components:
       - reviewNote
       - createdAt
       - activatedBefore
+    ReleaseImpactVersion:
+      type: object
+      required: [id, version]
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: string
+    ReleaseImpactSeverity:
+      type: string
+      enum: [BREAKING, REVIEW, COMPATIBLE]
+    ReleaseImpact:
+      type: object
+      required: [service, baseline, target, activationEpoch, policyEpoch, instructionsChanged, unavailableTargets, changes]
+      properties:
+        service:
+          type: string
+        baseline:
+          oneOf:
+          - $ref: '#/components/schemas/ReleaseImpactVersion'
+          - type: 'null'
+        target:
+          $ref: '#/components/schemas/ReleaseImpactVersion'
+        activationEpoch:
+          type: integer
+          minimum: 0
+          format: int64
+        policyEpoch:
+          type: integer
+          minimum: 0
+          format: int64
+        instructionsChanged:
+          type: boolean
+        unavailableTargets:
+          type: array
+          items:
+            type: object
+            required: [kind, key]
+            properties:
+              kind:
+                type: string
+                enum: [TOOL, RESOURCE, TEMPLATE, PROMPT]
+              key:
+                type: string
+        changes:
+          type: array
+          items:
+            type: object
+            required: [kind, key, title, severity, grantedAgents, findings]
+            properties:
+              kind:
+                type: string
+                enum: [TOOL, RESOURCE, TEMPLATE, PROMPT]
+              key:
+                type: string
+              title:
+                type: string
+              severity:
+                $ref: '#/components/schemas/ReleaseImpactSeverity'
+              grantedAgents:
+                type: integer
+                minimum: 0
+                format: int64
+                description: 本租户已启用、有连接授权且获授该能力发现或使用权限的 Agent 数量。
+              findings:
+                type: array
+                items:
+                  type: object
+                  required: [severity, reason, field]
+                  properties:
+                    severity:
+                      $ref: '#/components/schemas/ReleaseImpactSeverity'
+                    reason:
+                      type: string
+                      enum: [CAPABILITY_ADDED, CAPABILITY_REMOVED, INPUT_REMOVED, INPUT_REQUIRED, INPUT_NARROWED,
+                        INPUT_OPTIONAL_ADDED, INPUT_DEFAULT_CHANGED, OUTPUT_ADDED, OUTPUT_REMOVED, OUTPUT_OPTIONAL,
+                        OUTPUT_WIDENED, OUTPUT_REQUIRED, OUTPUT_NARROWED, BINDING_CHANGED, CONTENT_CHANGED, DEFINITION_UPDATED]
+                    field:
+                      type: [string, 'null']
     FrozenRelease:
       type: object
       properties:

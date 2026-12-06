@@ -341,6 +341,78 @@ class PublisherFlowTest {
     }
 
     @Test
+    void releaseImpactComparesFrozenContractsAndCountsTheCurrentTenantGrants() throws Exception {
+        String service = slug("release-impact");
+        String caseVariant = "emp://inventory/Guide";
+        String longTemplate = "inventory://demo/" + "a".repeat(64) + "/" + "b".repeat(64) + "/" + "c".repeat(53) + "/{asset_id}";
+        var baselineCapabilities = List.of(tool(TOOL),
+                Map.of("kind", "RESOURCE", "key", RESOURCE, "title", "Guide", "text", "v1"),
+                Map.of("kind", "RESOURCE", "key", caseVariant, "title", "Other guide", "text", "v1"),
+                Map.of("kind", "TEMPLATE", "key", longTemplate, "title", "Asset details", "operation", DemoInventory.OPERATION,
+                        "outputSchema", OUTPUT, "sampleAsset", ASSET));
+        setupDraft(author, service, "guide", baselineCapabilities);
+        JsonNode first = freeze(author, service, "1.0.0", 1, 0);
+        var initial = data(reviewer, "GET", releasePath(service, first) + "/impact", null, 200);
+        assertThat(initial.path("baseline").isNull()).isTrue();
+        assertThat(initial.path("changes").findValuesAsText("reason")).containsOnly("CAPABILITY_ADDED");
+        review(reviewer, service, first);
+        data(author, "POST", releasePath(service, first) + "/activate", activation(first, 0), 200);
+
+        String added = "added_inventory";
+        ObjectNode changed = mapper.valueToTree(tool(TOOL));
+        ((ObjectNode) changed.at("/inputSchema/properties/asset_id")).put("maxLength", ASSET.length());
+        ((ObjectNode) changed.at("/outputSchema/properties/usage_percent")).put("maximum", 101);
+        ((ObjectNode) changed.at("/outputSchema/properties")).remove("mount");
+        ((ObjectNode) changed.path("outputSchema")).putArray("required").add("asset_id").add("usage_percent");
+        save(author, service, 1, "", List.of(changed, tool(added)), 200);
+        JsonNode candidate = freeze(author, service, "2.0.0", 2, 1);
+        save(author, service, 2, "later draft", baselineCapabilities, 200);
+
+        Agent enabled = agent(author);
+        Agent disabled = agent(author);
+        grant(author, service, enabled, List.of(scope("TOOL", TOOL, ASSET), scope("RESOURCE", RESOURCE),
+                scope("TEMPLATE", longTemplate, ASSET)));
+        grant(author, service, disabled, List.of(scope("RESOURCE", RESOURCE)));
+        data(author, "PUT", "/subjects/" + disabled.slug() + "/status",
+                Map.of("enabled", false, "reason", "Retired fixture"), 200);
+        setupDraft(novaAuthor, service, "other tenant", baselineCapabilities);
+        grant(novaAuthor, service, agent(novaAuthor), List.of(scope("TOOL", TOOL, ASSET), scope("RESOURCE", RESOURCE)));
+
+        String route = releasePath(service, candidate) + "/impact";
+        request(port, enabled.secret(), "GET", API + route, null, 403);
+        request(port, novaReviewer, "GET", API + route, null, 404);
+        int visits = demo.requestCount();
+        var report = data(reviewer, "GET", route, null, 200);
+        assertThat(report.at("/baseline/id")).isEqualTo(first.path("id"));
+        assertThat(report.at("/target/id")).isEqualTo(candidate.path("id"));
+        assertThat(report.path("activationEpoch").longValue()).isEqualTo(1);
+        assertThat(report.path("unavailableTargets")).isEmpty();
+        var toolChange = impactChange(report, TOOL);
+        assertThat(toolChange.path("severity").textValue()).isEqualTo("BREAKING");
+        assertThat(toolChange.path("grantedAgents").longValue()).isEqualTo(1);
+        assertThat(toolChange.path("findings").findValuesAsText("reason"))
+                .containsExactlyInAnyOrder("INPUT_NARROWED", "OUTPUT_WIDENED", "OUTPUT_REMOVED");
+        assertThat(impactChange(report, RESOURCE).path("grantedAgents").longValue()).isEqualTo(1);
+        assertThat(impactChange(report, caseVariant).path("grantedAgents").longValue()).isZero();
+        assertThat(impactChange(report, longTemplate).path("grantedAgents").longValue()).isEqualTo(1);
+        assertThat(impactChange(report, added).path("severity").textValue()).isEqualTo("COMPATIBLE");
+        assertThat(demo.requestCount()).isEqualTo(visits);
+
+        review(reviewer, service, candidate);
+        data(author, "POST", releasePath(service, candidate) + "/activate", activation(candidate, 1), 200);
+        var rollback = data(reviewer, "GET", releasePath(service, first) + "/impact", null, 200);
+        assertThat(rollback.at("/baseline/id")).isEqualTo(candidate.path("id"));
+        assertThat(impactChange(rollback, TOOL).path("findings").findValuesAsText("reason")).contains("OUTPUT_ADDED");
+    }
+
+    private JsonNode impactChange(JsonNode report, String key) {
+        for (JsonNode change : report.path("changes")) {
+            if (key.equals(change.path("key").textValue())) return change;
+        }
+        throw new AssertionError("Missing release change for " + key);
+    }
+
+    @Test
     void grantsAndAssetScopeAreRecheckedBeforeAnyDownstreamRequest() throws Exception {
         String service = slug("access");
         setupDraft(author, service, "guide", sampleCapabilities(false));

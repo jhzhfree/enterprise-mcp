@@ -1,6 +1,7 @@
 package io.enterprisemcp.runtime;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Problem;
@@ -162,6 +163,30 @@ public final class Contracts {
             throw Problem.input();
         }
         return normalized;
+    }
+
+    static boolean includesScalarValues(JsonNode accepting, JsonNode offered) {
+        if (offered.has("enum")) {
+            for (JsonNode value : offered.get("enum")) {
+                if (!conformsScalar(accepting, value)) return false;
+            }
+            return true;
+        }
+        String type = offered.path("type").textValue();
+        if ("boolean".equals(type)) {
+            return conformsScalar(accepting, BooleanNode.FALSE) && conformsScalar(accepting, BooleanNode.TRUE);
+        }
+        if (accepting.has("enum")) return false;
+        String acceptedType = accepting.path("type").textValue();
+        if (!type.equals(acceptedType) && !("integer".equals(type) && "number".equals(acceptedType))) {
+            return false;
+        }
+        if ("string".equals(type)) {
+            return accepting.path("minLength").asInt(0) <= offered.path("minLength").asInt(0)
+                    && accepting.path("maxLength").asInt(256) >= offered.path("maxLength").asInt(256);
+        }
+        return bound(accepting, "minimum", BOUND.negate()).compareTo(bound(offered, "minimum", BOUND.negate())) <= 0
+                && bound(accepting, "maximum", BOUND).compareTo(bound(offered, "maximum", BOUND)) >= 0;
     }
 
     static boolean required(JsonNode schema, String field) {

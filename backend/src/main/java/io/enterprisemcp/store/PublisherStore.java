@@ -12,6 +12,8 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -251,6 +253,25 @@ public class PublisherStore {
         Access access = first(jdbc.query("SELECT policy FROM emp_grant WHERE tenant=? AND service=? AND subject=?",
                 (rs, row) -> json.stored(rs.getString(1), Access.class), tenant, service, subject));
         return access == null ? Access.NONE : access;
+    }
+
+    public Map<CapabilityRef, Long> grantedAgentCounts(String tenant, String service) {
+        return jdbc.query("""
+                SELECT entry.kind, CAST(entry.capability_key AS BINARY) AS exact_key, COUNT(DISTINCT g.subject) AS agents
+                FROM emp_grant g
+                JOIN emp_subject s ON s.tenant=g.tenant AND s.slug=g.subject
+                CROSS JOIN JSON_TABLE(g.policy, '$.capabilities[*]' COLUMNS(
+                    kind VARCHAR(16) PATH '$.kind',
+                    capability_key VARCHAR(220) PATH '$.key',
+                    discover TINYINT PATH '$.discover',
+                    usable TINYINT PATH '$.use'
+                )) AS entry
+                WHERE g.tenant=? AND g.service=? AND s.role='AGENT' AND s.enabled
+                  AND JSON_EXTRACT(g.policy, '$.connect') = CAST('true' AS JSON) AND (entry.discover OR entry.usable)
+                GROUP BY entry.kind, exact_key
+                """, (rs, row) -> Map.entry(new CapabilityRef(Kind.valueOf(rs.getString("kind")), rs.getString("exact_key")),
+                rs.getLong("agents")), tenant, service).stream()
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
     public void replaceAccess(String tenant, String service, String subject, Access access) {

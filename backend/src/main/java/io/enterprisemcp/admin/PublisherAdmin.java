@@ -9,7 +9,9 @@ import io.enterprisemcp.domain.AuditFilter;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.domain.ReleaseImpact;
 import io.enterprisemcp.runtime.CapabilityContracts;
+import io.enterprisemcp.runtime.ReleaseImpactAnalysis;
 import io.enterprisemcp.security.Credentials;
 import io.enterprisemcp.security.ExternalIdentities;
 import io.enterprisemcp.security.OAuthAuthorities;
@@ -18,6 +20,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.transaction.annotation.Isolation;
@@ -129,6 +132,30 @@ public class PublisherAdmin {
         store.review(tenant, slug, id, state, request.actor().subject(), note);
         log(request, slug, id, "RELEASE_REVIEW", release.manifestHash(), state.name());
         return store.frozen(tenant, slug, id).release();
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ReleaseImpact releaseImpact(RequestContext request, String slug, String id) {
+        if (request.actor().role() == Role.AGENT) {
+            throw Problem.forbidden();
+        }
+        String tenant = request.actor().tenant();
+        var pointer = store.pointer(tenant, slug);
+        FrozenRelease target = store.frozen(tenant, slug, id);
+        FrozenRelease baseline = null;
+        if (pointer.releaseId() != null) {
+            baseline = pointer.releaseId().equals(id) ? target : store.frozen(tenant, slug, pointer.releaseId());
+        }
+        Manifest previous = baseline == null ? null : baseline.manifest();
+        Manifest next = target.manifest();
+        List<ReleaseImpact.Change> changes = next.equals(previous) ? List.of()
+                : ReleaseImpactAnalysis.compare(previous, next, store.grantedAgentCounts(tenant, slug));
+        var unavailable = next.draft().capabilities().stream()
+                .filter(capability -> !contracts.operationAvailable(tenant, next, capability))
+                .map(capability -> new CapabilityRef(capability.kind(), capability.key())).toList();
+        return new ReleaseImpact(slug, baseline == null ? null : new ReleaseImpact.Version(baseline.release().id(), baseline.release().version()),
+                new ReleaseImpact.Version(target.release().id(), target.release().version()), pointer.activationEpoch(), pointer.policyEpoch(),
+                previous != null && !Objects.equals(previous.draft().instructions(), next.draft().instructions()), unavailable, changes);
     }
 
     @Transactional
