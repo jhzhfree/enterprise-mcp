@@ -1,6 +1,10 @@
 package io.enterprisemcp.admin;
 
 import io.enterprisemcp.config.JsonSupport;
+import io.enterprisemcp.domain.AccessReadiness;
+import io.enterprisemcp.domain.AccessReadiness.CapabilityCheck;
+import io.enterprisemcp.domain.AccessReadiness.ConnectionIssue;
+import io.enterprisemcp.domain.AccessReadiness.Verdict;
 import io.enterprisemcp.domain.AuditFilter;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.*;
@@ -11,6 +15,7 @@ import io.enterprisemcp.security.ExternalIdentities;
 import io.enterprisemcp.security.OAuthAuthorities;
 import io.enterprisemcp.store.PublisherStore;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -247,6 +252,62 @@ public class PublisherAdmin {
         return AccessView.at(store.access(tenant, slug, subject), pointer.policyEpoch());
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public AccessReadiness checkAccess(RequestContext request, String slug, String subject, String asset) {
+        if (request.actor().role() == Role.AGENT) {
+            throw Problem.forbidden();
+        }
+        Checks.demand(asset == null || Checks.asset(asset), "Invalid asset identifier.");
+        String tenant = request.actor().tenant();
+        var pointer = store.pointer(tenant, slug);
+        Subject agent = requireAgent(tenant, subject);
+        Access access = store.access(tenant, slug, subject);
+        List<ConnectionIssue> issues = new ArrayList<>();
+        if (pointer.releaseId() == null) issues.add(ConnectionIssue.SERVICE_UNPUBLISHED);
+        if (pointer.suspended()) issues.add(ConnectionIssue.SERVICE_SUSPENDED);
+        if (!agent.enabled()) issues.add(ConnectionIssue.AGENT_DISABLED);
+        if (!access.connect()) issues.add(ConnectionIssue.CONNECTION_NOT_GRANTED);
+
+        FrozenRelease frozen = pointer.releaseId() == null ? null : store.frozen(tenant, slug, pointer.releaseId());
+        var scopes = access.scopeIndex();
+        List<CapabilityCheck> capabilities = frozen == null ? List.of() : frozen.manifest().draft().capabilities().stream()
+                .map(capability -> checkCapability(tenant, frozen.manifest(), capability,
+                        scopes.get(new CapabilityRef(capability.kind(), capability.key())), asset, issues.isEmpty()))
+                .toList();
+        return new AccessReadiness(slug, subject, asset, pointer.releaseId(), frozen == null ? null : frozen.release().version(),
+                pointer.activationEpoch(), pointer.policyEpoch(), Instant.now(), List.copyOf(issues), capabilities);
+    }
+
+    private CapabilityCheck checkCapability(String tenant, Manifest manifest, Capability capability, Scope scope,
+                                            String asset, boolean connected) {
+        String key = capability.key();
+        Kind kind = capability.kind();
+        String title = capability.title();
+        if (!connected) {
+            return new CapabilityCheck(kind, key, title, Verdict.CONNECTION_BLOCKED, Verdict.CONNECTION_BLOCKED);
+        }
+        var permission = contracts.permissions(tenant, manifest, capability, scope);
+        if (!permission.operationAvailable()) {
+            return new CapabilityCheck(kind, key, title, Verdict.OPERATION_UNAVAILABLE, Verdict.OPERATION_UNAVAILABLE);
+        }
+        Verdict discovery = permission.discover() ? Verdict.ALLOWED : Verdict.DISCOVERY_NOT_GRANTED;
+        Verdict invocation = invocationVerdict(tenant, capability, permission, asset);
+        return new CapabilityCheck(kind, key, title, discovery, invocation);
+    }
+
+    private Verdict invocationVerdict(String tenant, Capability capability, CapabilityContracts.Permissions permission, String asset) {
+        if (!permission.use()) return Verdict.INVOCATION_NOT_GRANTED;
+        Scope scope = permission.scope();
+        if (capability.kind().assetBound()) {
+            if (asset == null) return Verdict.ASSET_REQUIRED;
+            if (!scope.permitsAsset(asset)) return Verdict.ASSET_NOT_GRANTED;
+        }
+        if (contracts.writes(tenant, capability)) {
+            return scope.maySubmitWrite() ? Verdict.WRITE_APPROVAL_REQUIRED : Verdict.WRITE_SUBMISSION_NOT_GRANTED;
+        }
+        return Verdict.ALLOWED;
+    }
+
     @Transactional
     public AccessView replaceAccess(RequestContext request, String slug, String subject, Long expectedPolicyEpoch, Access access) {
         request.actor().require(Role.AUTHOR);
@@ -271,7 +332,7 @@ public class PublisherAdmin {
                     && scope.allowedAssets().stream().allMatch(Checks::asset), "Invalid capability grant.");
             Checks.demand(!scope.maySubmitWrite() || (scope.use() && writeCapable.contains(scope.ref())),
                     "Write submission requires a registered write tool and invocation access.");
-            boolean assetBound = scope.kind() == Kind.TOOL || scope.kind() == Kind.TEMPLATE;
+            boolean assetBound = scope.kind().assetBound();
             Checks.demand(assetBound ? !scope.allowedAssets().isEmpty() : scope.allowedAssets().isEmpty(),
                     "Tools and resource templates need an explicit asset allowlist.");
         }
@@ -311,10 +372,12 @@ public class PublisherAdmin {
         }
     }
 
-    private void requireAgent(String tenant, String slug) {
-        if (store.subject(tenant, slug).role() != Role.AGENT) {
+    private Subject requireAgent(String tenant, String slug) {
+        Subject subject = store.subject(tenant, slug);
+        if (subject.role() != Role.AGENT) {
             throw Problem.missing();
         }
+        return subject;
     }
 
     private void requireHash(String hash, Release release) {

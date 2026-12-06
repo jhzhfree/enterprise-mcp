@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { KeyRound, ShieldCheck, ShieldOff } from '@lucide/vue'
+import { ClipboardCheck, KeyRound, ShieldCheck, ShieldOff } from '@lucide/vue'
 import { type Api, describeError } from '../api'
 import { type Access, type Capability, type Kind, type Operation, type Page, type Service, type Subject, kindNames } from '../types'
+import AccessReadinessDialog from './AccessReadinessDialog.vue'
 
 const props = defineProps<{ api: Api; service: Service; capabilities: Capability[]; operations: Operation[]; canWrite: boolean }>()
 const subject = ref('')
@@ -13,6 +14,7 @@ const policyEpoch = ref(0)
 const permissions = ref<Record<string, { discover: boolean; use: boolean; assets: string; submitWrite: boolean }>>({})
 const busy = ref(false)
 const selected = ref(false)
+const checking = ref(false)
 const error = ref('')
 const message = ref('')
 const path = () => '/services/' + encodeURIComponent(props.service.slug) + '/grants/' + encodeURIComponent(subject.value.trim())
@@ -110,10 +112,14 @@ onMounted(() => loadSubjects())
           </tbody>
         </table>
       </div>
-      <div v-if="canWrite" class="form-actions">
-        <button v-if="connected" type="button" class="secondary" :disabled="busy" @click="save(true)"><ShieldOff :size="16" /> 撤销访问</button>
-        <button type="button" class="primary" :disabled="busy" @click="save()"><KeyRound :size="16" /> 保存授权</button>
+      <div class="form-actions">
+        <button type="button" class="secondary" :disabled="busy" @click="checking = true"><ClipboardCheck :size="16" /> 授权预检</button>
+        <template v-if="canWrite">
+          <button v-if="connected" type="button" class="secondary" :disabled="busy" @click="save(true)"><ShieldOff :size="16" /> 撤销访问</button>
+          <button type="button" class="primary" :disabled="busy" @click="save()"><KeyRound :size="16" /> 保存授权</button>
+        </template>
       </div>
     </div>
   </section>
+  <AccessReadinessDialog v-if="checking" :api="api" :service="service.slug" :subject="subject" @close="checking = false" />
 </template>

@@ -225,6 +225,12 @@ public class AdminController {
         return answer(request, admin.access(context(request), slug, subject));
     }
 
+    @GetMapping("/services/{slug}/grants/{subject}/check")
+    Envelope checkAccess(HttpServletRequest request, @PathVariable String slug, @PathVariable String subject,
+                         @RequestParam(required = false) String asset) {
+        return answer(request, admin.checkAccess(context(request), slug, subject, asset));
+    }
+
     @PutMapping("/services/{slug}/grants/{subject}")
     Envelope access(HttpServletRequest request, @PathVariable String slug, @PathVariable String subject,
                     @RequestBody SetAccess form) {

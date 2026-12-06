@@ -126,7 +126,7 @@ onMounted(load)
       </section>
     </div>
     <IntegrationPanel v-else-if="selected === 'integration'" :profile="profile"
-      :active="service.status === 'ACTIVE'" />
+      :active="service.status === 'ACTIVE'" @check-access="selected = 'access'" />
     <DraftEditor v-else-if="selected === 'draft'" :key="service.draftVersion" :api="api" :service="service" :operations="operations"
       :report="report" :can-write="actor.role === 'AUTHOR'" @saved="onSaved" @tested="report = $event" />
     <ReleasePanel v-else-if="selected === 'release'" :api="api" :actor="actor" :service="service" :report="report"

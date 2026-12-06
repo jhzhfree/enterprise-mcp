@@ -8,12 +8,17 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 public final class Models {
     private Models() {}
 
     public enum Role { AUTHOR, REVIEWER, AUDITOR, AGENT }
-    public enum Kind { TOOL, RESOURCE, TEMPLATE, PROMPT }
+    public enum Kind {
+        TOOL, RESOURCE, TEMPLATE, PROMPT;
+
+        public boolean assetBound() { return this == TOOL || this == TEMPLATE; }
+    }
     public enum ReviewState { CANDIDATE, APPROVED, REJECTED }
 
     public record Actor(String tenant, String subject, String displayName, Role role) {
@@ -99,6 +104,7 @@ public final class Models {
     public record CapabilityRef(Kind kind, String key) {}
     public record Scope(Kind kind, String key, boolean discover, boolean use, Set<String> allowedAssets, Boolean submitWrite) {
         public boolean maySubmitWrite() { return Boolean.TRUE.equals(submitWrite); }
+        public boolean permitsAsset(String asset) { return Checks.asset(asset) && allowedAssets.contains(asset); }
         public CapabilityRef ref() {
             return new CapabilityRef(kind, key);
         }
@@ -106,6 +112,10 @@ public final class Models {
 
     public record Access(boolean connect, List<Scope> capabilities) {
         public static final Access NONE = new Access(false, List.of());
+
+        public Map<CapabilityRef, Scope> scopeIndex() {
+            return capabilities.stream().collect(Collectors.toUnmodifiableMap(Scope::ref, scope -> scope));
+        }
     }
 
     public record AccessView(boolean connect, List<Scope> capabilities, long policyEpoch) {

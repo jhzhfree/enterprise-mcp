@@ -130,6 +130,23 @@ export interface Access {
   capabilities: Scope[]
 }
 
+export type ConnectionIssue = 'SERVICE_UNPUBLISHED' | 'SERVICE_SUSPENDED' | 'AGENT_DISABLED' | 'CONNECTION_NOT_GRANTED'
+export type AccessVerdict = 'ALLOWED' | 'CONNECTION_BLOCKED' | 'OPERATION_UNAVAILABLE' | 'DISCOVERY_NOT_GRANTED'
+  | 'INVOCATION_NOT_GRANTED' | 'ASSET_REQUIRED' | 'ASSET_NOT_GRANTED' | 'WRITE_SUBMISSION_NOT_GRANTED' | 'WRITE_APPROVAL_REQUIRED'
+
+export interface AccessReadiness {
+  service: string
+  subject: string
+  asset: string | null
+  releaseId: string | null
+  releaseVersion: string | null
+  activationEpoch: number
+  policyEpoch: number
+  checkedAt: string
+  connectionIssues: ConnectionIssue[]
+  capabilities: { kind: Kind; key: string; title: string; discovery: AccessVerdict; invocation: AccessVerdict }[]
+}
+
 export interface Subject {
   slug: string
   name: string

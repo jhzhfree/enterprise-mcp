@@ -1038,6 +1038,53 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/SetAccess'
+  /services/{slug}/grants/{subject}/check:
+    get:
+      summary: 预检 Agent 对活动发布的授权
+      description: 本租户管理身份。读取同一快照中的服务发布、Agent 状态与已保存授权，按能力返回发现和使用判定。
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: subject
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: asset
+        in: query
+        description: 指定资产编号来核对工具和资源模板的使用范围。
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$
+      responses:
+        '200':
+          description: 预检结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AccessReadiness'
+                  requestId:
+                    type: string
+                    format: uuid
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /audit:
     get:
       summary: 组合筛选本租户审计事件
@@ -2153,6 +2200,61 @@ components:
       - connect
       - capabilities
       - policyEpoch
+    AccessReadiness:
+      type: object
+      required: [service, subject, asset, releaseId, releaseVersion, activationEpoch, policyEpoch, checkedAt, connectionIssues, capabilities]
+      properties:
+        service:
+          type: string
+        subject:
+          type: string
+        asset:
+          type: [string, 'null']
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$
+        releaseId:
+          type: [string, 'null']
+          format: uuid
+        releaseVersion:
+          type: [string, 'null']
+        activationEpoch:
+          type: integer
+          minimum: 0
+          format: int64
+        policyEpoch:
+          type: integer
+          minimum: 0
+          format: int64
+        checkedAt:
+          type: string
+          format: date-time
+        connectionIssues:
+          type: array
+          description: 空数组表示连接策略通过。存在阻塞时能力判定返回 CONNECTION_BLOCKED。
+          items:
+            type: string
+            enum: [SERVICE_UNPUBLISHED, SERVICE_SUSPENDED, AGENT_DISABLED, CONNECTION_NOT_GRANTED]
+        capabilities:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [kind, key, title, discovery, invocation]
+            properties:
+              kind:
+                type: string
+                enum: [TOOL, RESOURCE, TEMPLATE, PROMPT]
+              key:
+                type: string
+              title:
+                type: string
+              discovery:
+                type: string
+                enum: [ALLOWED, CONNECTION_BLOCKED, OPERATION_UNAVAILABLE, DISCOVERY_NOT_GRANTED]
+              invocation:
+                type: string
+                description: WRITE_APPROVAL_REQUIRED 表示可以按审批流程申请写入。
+                enum: [ALLOWED, CONNECTION_BLOCKED, OPERATION_UNAVAILABLE, INVOCATION_NOT_GRANTED, ASSET_REQUIRED,
+                  ASSET_NOT_GRANTED, WRITE_SUBMISSION_NOT_GRANTED, WRITE_APPROVAL_REQUIRED]
     SetAccess:
       type: object
       properties:

@@ -50,6 +50,8 @@ unset EMP_AGENT_KEY
 
 **下载接入配置** 可将协议、端点和部署启用的认证方式交给应用或 CI。使用 `emp-mcp check --profile <文件> --expect-tool <工具名>` 检查连接和工具发现，Agent 凭证由运行环境提供。[接入预检说明](docs/integration.md#独立进程与自动化)
 
+在 **访问授权 → 授权预检** 核对已保存的连接、发现、调用、资产和写入申请权限，并可下载本次结果。[授权预检说明](docs/integration.md#联调前核对-agent-权限)
+
 ## 自动验证
 
 ```bash

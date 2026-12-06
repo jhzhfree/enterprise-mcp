@@ -93,6 +93,15 @@ public class CapabilityContracts {
         return capability instanceof Tool tool && catalog.writes(tenant, tool.operation());
     }
 
+    public record Permissions(Scope scope, boolean operationAvailable) {
+        public boolean discover() { return operationAvailable && scope != null && scope.discover(); }
+        public boolean use() { return operationAvailable && scope != null && scope.use(); }
+    }
+
+    public Permissions permissions(String tenant, Manifest manifest, Capability capability, Scope scope) {
+        return new Permissions(scope, operationAvailable(tenant, manifest, capability));
+    }
+
     public boolean operationAvailable(String tenant, Manifest manifest, Capability capability) {
         return switch (capability) {
             case Tool tool -> catalog.matches(tenant, tool.operation(), manifest.operationFingerprints().get(tool.operation()));

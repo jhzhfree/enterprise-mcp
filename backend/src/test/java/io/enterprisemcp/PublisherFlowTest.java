@@ -370,6 +370,71 @@ class PublisherFlowTest {
     }
 
     @Test
+    void accessReadinessUsesTheActiveReleaseAndExplainsIndependentGrants() throws Exception {
+        String service = slug("access-readiness");
+        setupDraft(author, service, "guide", sampleCapabilities(true));
+        Agent agent = agent(author);
+        String servicePath = MANAGE + service;
+        String check = servicePath + "/grants/" + agent.slug() + "/check";
+        var draft = data(auditor, "GET", check, null, 200);
+        assertThat(draft.path("connectionIssues")).containsExactly(
+                mapper.getNodeFactory().textNode("SERVICE_UNPUBLISHED"), mapper.getNodeFactory().textNode("CONNECTION_NOT_GRANTED"));
+        assertThat(draft.path("capabilities")).isEmpty();
+
+        var release = publish(author, reviewer, service, "1.0.0", 1, 0);
+        var unpublished = new java.util.ArrayList<>(sampleCapabilities(true));
+        unpublished.add(tool("draft_only_tool"));
+        save(author, service, 1, "changed draft", unpublished, 200);
+        grant(author, service, agent, List.of(
+                Map.of("kind", "TOOL", "key", TOOL, "discover", true, "use", false, "allowedAssets", List.of(ASSET)),
+                Map.of("kind", "RESOURCE", "key", RESOURCE, "discover", false, "use", true, "allowedAssets", List.of()),
+                scope("TEMPLATE", TEMPLATE, ASSET)));
+        request(port, agent.secret(), "GET", API + check, null, 403);
+        data(novaAuthor, "POST", "/services", Map.of("slug", service, "name", "Other tenant service"), 201);
+        request(port, novaReviewer, "GET", API + check, null, 404);
+        request(port, auditor, "GET", API + check + "?asset=bad.asset", null, 422);
+
+        int visits = demo.requestCount();
+        var report = data(auditor, "GET", check + "?asset=" + ASSET, null, 200);
+        assertThat(report.path("releaseId")).isEqualTo(release.path("id"));
+        assertThat(report.path("releaseVersion").textValue()).isEqualTo("1.0.0");
+        assertThat(report.path("activationEpoch").longValue()).isEqualTo(1);
+        assertThat(report.path("policyEpoch")).isEqualTo(data(author, "GET", servicePath, null, 200).path("policyEpoch"));
+        assertThat(report.path("connectionIssues")).isEmpty();
+        assertThat(report.path("capabilities").findValuesAsText("key")).containsExactly(TOOL, RESOURCE, TEMPLATE, PROMPT);
+        assertThat(accessVerdict(report, TOOL, "discovery")).isEqualTo("ALLOWED");
+        assertThat(accessVerdict(report, TOOL, "invocation")).isEqualTo("INVOCATION_NOT_GRANTED");
+        assertThat(accessVerdict(report, RESOURCE, "discovery")).isEqualTo("DISCOVERY_NOT_GRANTED");
+        assertThat(accessVerdict(report, RESOURCE, "invocation")).isEqualTo("ALLOWED");
+        assertThat(accessVerdict(report, TEMPLATE, "invocation")).isEqualTo("ALLOWED");
+        assertThat(accessVerdict(data(auditor, "GET", check, null, 200), TEMPLATE, "invocation")).isEqualTo("ASSET_REQUIRED");
+        assertThat(accessVerdict(data(auditor, "GET", check + "?asset=SERVER-002", null, 200), TEMPLATE, "invocation"))
+                .isEqualTo("ASSET_NOT_GRANTED");
+
+        assertThat(rpcResult(port, "acme", service, agent.secret(), "tools/list", Map.of()).path("tools")).hasSize(1);
+        assertThat(call(port, "acme", service, agent.secret(), TOOL, Map.of("asset_id", ASSET)).toString())
+                .contains("CAPABILITY_UNAVAILABLE");
+        assertThat(resource(port, "acme", service, agent.secret())).isEqualTo("guide");
+        assertThat(demo.requestCount()).isEqualTo(visits);
+
+        data(reviewer, "PUT", servicePath + "/suspension", Map.of("suspended", true, "reason", "Integration fixture"), 200);
+        data(author, "PUT", "/subjects/" + agent.slug() + "/status", Map.of("enabled", false, "reason", "Fixture disabled"), 200);
+        var blocked = data(auditor, "GET", check, null, 200);
+        assertThat(blocked.path("connectionIssues")).containsExactly(
+                mapper.getNodeFactory().textNode("SERVICE_SUSPENDED"), mapper.getNodeFactory().textNode("AGENT_DISABLED"));
+        assertThat(accessVerdict(blocked, RESOURCE, "invocation")).isEqualTo("CONNECTION_BLOCKED");
+    }
+
+    private String accessVerdict(JsonNode report, String key, String action) {
+        for (JsonNode capability : report.path("capabilities")) {
+            if (key.equals(capability.path("key").textValue())) {
+                return capability.path(action).textValue();
+            }
+        }
+        throw new AssertionError("Missing capability in access report: " + key);
+    }
+
+    @Test
     void tenantsCanPublishSameServiceWithoutSharingDataOrKeys() throws Exception {
         String service = slug("tenant");
         setupDraft(author, service, "acme", sampleCapabilities(false));
@@ -652,11 +717,19 @@ class PublisherFlowTest {
         publish(author, reviewer, service, "1.0.0", 1, 0);
         Agent agent = agent(author);
         grant(author, service, agent, List.of(scope("TOOL", WRITE_TOOL, ASSET)));
+        String check = MANAGE + service + "/grants/" + agent.slug() + "/check?asset=" + ASSET;
+        int visits = demo.requestCount();
+        assertThat(accessVerdict(data(reviewer, "GET", check, null, 200), WRITE_TOOL, "invocation"))
+                .isEqualTo("WRITE_SUBMISSION_NOT_GRANTED");
         Map<String, Object> arguments = writeArgs();
         int calls = demo.writeCount();
         assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments).toString()).contains("CAPABILITY_UNAVAILABLE");
         assertThat(writeRows(service).path("items")).isEmpty();
         grant(author, service, agent, List.of(writeScope()));
+        assertThat(accessVerdict(data(reviewer, "GET", check, null, 200), WRITE_TOOL, "invocation"))
+                .isEqualTo("WRITE_APPROVAL_REQUIRED");
+        assertThat(writeRows(service).path("items")).isEmpty();
+        assertThat(demo.requestCount()).isEqualTo(visits);
         var requested = call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments);
         assertThat(requested.toString()).contains("WRITE_APPROVAL_REQUIRED");
         var row = writeRows(service).path("items").get(0);

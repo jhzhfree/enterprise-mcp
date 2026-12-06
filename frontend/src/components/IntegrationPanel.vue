@@ -5,6 +5,7 @@ import { copyText, downloadJson } from '../api'
 import type { ConnectionProfile, McpProtocol } from '../types'
 
 const props = defineProps<{ profile: ConnectionProfile & { origin: string }; active: boolean }>()
+const emit = defineEmits<{ checkAccess: [] }>()
 const instructions = {
   http: '在客户端选择 Streamable HTTP，使用管理员分配的 Agent 凭证。配置字段名称以客户端版本为准。',
   embedded: '安装源码中的 integrations/node 包，在应用服务端提供 Agent 凭证。',
@@ -102,7 +103,10 @@ watch(example, () => { status.value = '' })
     <label>MCP 端点<input class="mono" readonly :value="endpoint" /></label>
     <p v-if="methods.length" class="muted">部署启用的认证方式为 {{ methods.join('、') }}。</p>
     <p v-else class="inline-empty">部署管理员启用 Agent 认证后可连接。</p>
-    <p class="muted">{{ instructions[kind] }}</p>
+    <div class="toolbar">
+      <p class="muted">{{ instructions[kind] }}</p>
+      <button type="button" class="text-button" @click="emit('checkAccess')">核对 Agent 权限</button>
+    </div>
     <div class="snapshot-json">
       <div class="split-heading">
         <h3>接入示例</h3>

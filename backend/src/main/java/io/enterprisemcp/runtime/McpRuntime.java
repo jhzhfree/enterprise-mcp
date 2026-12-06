@@ -58,7 +58,7 @@ public class McpRuntime {
         long start = System.nanoTime();
         try {
             List<Capability> visible = view.draft().capabilities().stream()
-                    .filter(capability -> capability.kind() == kind && visible(view, capability))
+                    .filter(capability -> capability.kind() == kind && permissions(view, capability).discover())
                     .sorted(Comparator.comparing(Capability::key))
                     .toList();
             int offset = cursors.decode(view, kind, cursor);
@@ -160,21 +160,21 @@ public class McpRuntime {
                 .findFirst().orElseThrow(Problem::unavailable);
     }
 
-    private boolean visible(View view, Capability capability) {
+    private CapabilityContracts.Permissions permissions(View view, Capability capability) {
         Scope scope = view.scopes().get(new CapabilityRef(capability.kind(), capability.key()));
-        return scope != null && scope.discover() && contracts.operationAvailable(view.tenant(), view.frozen().manifest(), capability);
+        return contracts.permissions(view.tenant(), view.frozen().manifest(), capability, scope);
     }
 
     private Scope requireUse(View view, Capability capability) {
-        Scope scope = view.scopes().get(new CapabilityRef(capability.kind(), capability.key()));
-        if (scope == null || !scope.use() || !contracts.operationAvailable(view.tenant(), view.frozen().manifest(), capability)) {
+        var permissions = permissions(view, capability);
+        if (!permissions.use()) {
             throw Problem.unavailable();
         }
-        return scope;
+        return permissions.scope();
     }
 
     private void requireAsset(Scope scope, String asset) {
-        if (!Checks.asset(asset) || !scope.allowedAssets().contains(asset)) {
+        if (!scope.permitsAsset(asset)) {
             throw new Problem(404, "ASSET_UNAVAILABLE", "The requested asset is unavailable.");
         }
     }
