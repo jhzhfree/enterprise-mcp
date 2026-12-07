@@ -46,7 +46,7 @@ unset EMP_AGENT_KEY
 
 ## 接入其他软件
 
-在服务的 **软件接入** 页选择原生 MCP、内嵌 Node.js/TypeScript 或 Python、独立 CLI 或 stdio 桌面宿主。已有 REST 接口可直接登记按路径或查询参数接收资产编号的操作。既有应用可内嵌 HTTP 处理器，也可部署独立的签名认证适配器工程。[接入方式与可运行示例](docs/integration.md)
+在服务的 **软件接入** 页选择原生 MCP、内嵌 Node.js/TypeScript 或 Python、独立 CLI 或 stdio 桌面宿主。已有 REST 接口可直接登记按路径或查询参数接收资产编号的操作。业务软件也可用 Python 只读适配器复用连接器目录，在现有应用中挂载 WSGI 或部署独立 HTTPS 进程。[接入方式与可运行示例](docs/integration.md)
 
 **下载接入配置** 可将协议、端点和部署启用的认证方式交给应用或 CI。使用 `emp-mcp check --profile <文件> --expect-tool <工具名>` 检查连接和工具发现，Agent 凭证由运行环境提供。[接入预检说明](docs/integration.md#独立进程与自动化)
 
@@ -74,14 +74,14 @@ EMP_UI_TEST=1 ./scripts/verify
 
 使用已安装的 Chromium 时，将 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 设置为浏览器可执行文件的绝对路径。已有应用与测试数据库分离，可同时运行。
 
-生产容器验证复用已构建的 JAR，启动要求真实 TLS 的隔离应用和数据库，演练数据库断开及备份恢复。
+生产容器验证复用已构建的 JAR，启动隔离的 HTTPS Publisher、独立 HTTPS 适配器和启用 TLS 的数据库，验证真实下游调用并演练数据库断开及备份恢复。
 
 ```bash
 EMP_LOAD_SECONDS=60 ./scripts/verify-release
 ./scripts/package-release
 ```
 
-指定 `EMP_UPGRADE_REF=v1.3.0` 可演练从正式版升级，并核对已发布的能力、授权和 REST 绑定。打包命令使用 Python 的 `pip` 与 `venv`，输出 JAR、容器、部署文件、源码 ZIP、Node.js 安装包、Python wheel、SBOM 和 SHA-256 清单。
+指定 `EMP_UPGRADE_REF=v1.3.0` 可演练从正式版升级，并核对已发布的能力、授权和 REST 绑定。打包命令使用 Python 的 `pip` 与 `venv`，输出 JAR、容器、部署文件、源码 ZIP、Node.js 安装包、Python 客户端和适配器 wheel、SBOM 和 SHA-256 清单。
 
 ## 文档
 

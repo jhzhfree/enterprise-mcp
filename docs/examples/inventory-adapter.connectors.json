@@ -1,0 +1,40 @@
+[
+  {
+    "key": "inventory_disk_read",
+    "title": "按资产路径查询磁盘",
+    "tenants": ["acme"],
+    "origin": "https://inventory-adapter.example.internal:9443",
+    "pinnedIpv4": "10.42.0.12",
+    "allowPrivate": true,
+    "path": "/inventory/assets/{asset}/disk",
+    "query": { "includeTmpfs": "include_tmpfs" },
+    "output": {
+      "asset_id": "/assetId",
+      "mount": "/disk/mount",
+      "usage_percent": "/disk/usedPercent"
+    },
+    "assertionKeyEnv": "EMP_UPSTREAM_INVENTORY_READ_ASSERTION",
+    "credentialEnv": "EMP_UPSTREAM_INVENTORY_TOKEN",
+    "timeoutMs": 1800,
+    "fixture": { "assetId": "SERVER-001", "disk": { "mount": "/", "usedPercent": 68 } }
+  },
+  {
+    "key": "inventory_disk_lookup",
+    "title": "按查询参数读取磁盘",
+    "tenants": ["acme"],
+    "origin": "https://inventory-adapter.example.internal:9443",
+    "pinnedIpv4": "10.42.0.12",
+    "allowPrivate": true,
+    "path": "/inventory/assets/disk-usage",
+    "assetQuery": "assetId",
+    "query": {},
+    "output": {
+      "asset_id": "/assetId",
+      "mount": "/disk/mount",
+      "usage_percent": "/disk/usedPercent"
+    },
+    "assertionKeyEnv": "EMP_UPSTREAM_INVENTORY_ASSERTION",
+    "timeoutMs": 1800,
+    "fixture": { "assetId": "SERVER-001", "disk": { "mount": "/", "usedPercent": 68 } }
+  }
+]

@@ -167,7 +167,7 @@ emp-mcp-python check --profile connection.json --expect-discovery discovery.json
 | 业务现状 | 发布方式 | 对接工作 |
 |---|---|---|
 | 已有 REST/OpenAPI | 直接登记固定 HTTPS 操作 | 选择操作、资产绑定和输出白名单。将只读 GET 导入草稿审核。 |
-| 可修改现有软件代码 | 在同一应用内嵌 HTTP 处理器 | 处理器核验平台断言，调用原有业务服务与授权逻辑。 |
+| 可修改现有软件代码 | 在同一应用内嵌 HTTP 处理器或挂载 WSGI | 复用连接器目录，将操作 key 绑定到原有业务服务与授权逻辑。 |
 | 无法修改源码、有厂商 SDK、RPC、IPC 或私有网络 | 在业务网部署独立适配器工程 | 适配器向 Publisher 提供 HTTPS JSON，向业务软件调用受控接口。可独立升级和扩缩容。 |
 | 已有 MCP 服务 | 客户端并列配置，或经适配器发布选定能力 | 要纳入统一发布与审计时，适配器固定上游端点、目标能力和权限映射。 |
 | 事件驱动或耗时工作流 | 受控提交与状态查询两个操作 | 写入按审批和幂等规则提交任务，状态端点按资产和调用者范围查询结果。 |
@@ -181,14 +181,46 @@ emp-mcp-python check --profile connection.json --expect-discovery discovery.json
 
 ### 内嵌处理器与独立适配器
 
-Python 参考适配器同时展示两种用法。内嵌到已有 Web 路由时调用 `inventory_response(target, assertion, key, lookup)`，将自己的业务查询作为 `lookup`，用返回的 HTTP 状态和 JSON 对象应答。独立运行时使用脚本自带的 HTTP 监听器。演示查询只允许 `acme` 的 `inventory-agent` 访问 `SERVER-001`。业务接入时将这一映射替换为原有权限查询。
+Python 3.10+ 业务应用可以离线安装适配器 wheel。适配器与 Publisher 读取同一份连接器目录。应用按操作 key 注册业务函数，一个进程可以提供多个读操作，并使用各操作自己的密钥、资产绑定和查询参数。
 
 ```bash
-python3 integrations/python/inventory_adapter.py --bind 0.0.0.0 --port 9443 \
+python3 -m pip wheel --no-deps --wheel-dir dist ./integrations/python
+python3 -m pip install --no-index ./dist/enterprise_mcp_publisher_adapter-0.1.0-py3-none-any.whl
+```
+
+将 `ReadAdapter` 实例作为 WSGI 应用挂载，或在现有 Web 路由中调用 `adapter.response(method, target, assertion, authorization)`，将得到的 HTTP 状态和 JSON 对象写入响应。后者的 `target` 为原请求的路径与查询串，两个凭证参数来自 `X-EMP-Assertion` 和 `Authorization`。
+
+```python
+import json
+
+from enterprise_mcp_adapter import ReadAdapter
+from inventory_service import read_disk_for_agent
+
+
+def read_disk(caller, query):
+    record = read_disk_for_agent(caller.tenant, caller.subject, caller.asset, query)
+    return {"assetId": caller.asset, "disk": record} if record is not None else None
+
+
+with open("/run/config/connectors.json", encoding="utf-8") as source:
+    catalog = json.load(source)
+application = ReadAdapter(catalog, {
+    "inventory_disk_read": read_disk,
+    "inventory_disk_lookup": read_disk,
+})
+```
+
+回调接收已验证的租户、Agent 和资产，以及登记的 HTTP 查询参数。应用继续调用已有业务权限与数据范围检查，资产不可用时返回 `None`，成功时返回与目录 `output` 映射一致的对象。适配器在进入回调前核对签名、有效期、操作受众、资产、租户和已配置的服务凭证。
+
+独立进程可使用同一份目录启动参考适配器。示例绑定两个读操作，业务查询允许 `acme` 的 `inventory-agent` 访问 `SERVER-001`。
+
+```bash
+python3 integrations/python/inventory_adapter.py --catalog /run/config/connectors.json \
+  --bind 0.0.0.0 --port 9443 \
   --cert /run/config/adapter.crt --tls-key /run/secrets/adapter.key
 ```
 
-部署时为适配器分配可达的受信 HTTPS 域名，将实际端口、域名和固定 IPv4 地址写入连接器配置。双方从秘密存储注入同一个 `EMP_UPSTREAM_INVENTORY_ASSERTION`。适配器校验 `X-EMP-Assertion` 的签名、有效期、操作受众和资产，再检查租户及提交主体的业务授权。同步部署可复用这一契约接入其他语言和框架。异步写入遵循审批台账及下游幂等规则。[Python 参考适配器](../integrations/python/inventory_adapter.py) · [受控写入](production.md#受控业务写入)
+部署时将适配器的 HTTPS 域名、端口和固定 IPv4 地址写入目录。Publisher 和适配器从秘密存储注入目录引用的同一组密钥及服务凭证。长期运行可将上述 WSGI 应用交给生产 Web 服务，独立适配器的业务函数可调用厂商 SDK、RPC 或私有网络中的既有服务。[双操作连接器示例](examples/inventory-adapter.connectors.json) · [Python 参考适配器](../integrations/python/inventory_adapter.py) · [受控写入](production.md#受控业务写入)
 
 ## 联调前核对 Agent 权限
 

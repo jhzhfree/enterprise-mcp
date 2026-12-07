@@ -52,10 +52,10 @@ PYTHON
 cp backend/target/bom.json "$emp_out/backend.cdx.json"
 cp backend/target/enterprise-mcp.jar "$emp_out/enterprise-mcp-$emp_version.jar"
 git archive --format=tar.gz --output="$emp_out/enterprise-mcp-deployment-$emp_version.tar.gz" \
-    "$emp_revision" deploy docs README.md integrations/python/inventory_adapter.py
+    "$emp_revision" deploy docs README.md integrations/python/{inventory_adapter,enterprise_mcp_adapter}.py
 git archive --format=zip --prefix="enterprise-mcp-$emp_version/" \
     --output="$emp_out/enterprise-mcp-source-$emp_version.zip" "$emp_revision"
-git archive "$emp_revision" integrations/node integrations/python/client | tar -x -C "$emp_work"
+git archive "$emp_revision" integrations/node integrations/python | tar -x -C "$emp_work"
 emp_client="$(npm pack --ignore-scripts --silent --pack-destination "$emp_out" "$emp_work/integrations/node")"
 mkdir "$emp_work/consumer"
 npm --prefix "$emp_work/consumer" install --offline --ignore-scripts --no-audit --no-fund --no-package-lock \
@@ -74,28 +74,32 @@ JAVASCRIPT
 )
 printf 'Verified offline installation of %s.\n' "$emp_client"
 python3 -m pip wheel --disable-pip-version-check --no-deps --wheel-dir "$emp_work/wheels" \
-    "$emp_work/integrations/python/client"
-emp_wheels=("$emp_work/wheels/"*.whl)
-[[ "${#emp_wheels[@]}" == 1 && -f "${emp_wheels[0]}" ]]
-emp_python_client="$(basename "${emp_wheels[0]}")"
+    "$emp_work/integrations/python/client" "$emp_work/integrations/python"
+emp_client_wheels=("$emp_work/wheels/enterprise_mcp_publisher_client-"*.whl)
+emp_adapter_wheels=("$emp_work/wheels/enterprise_mcp_publisher_adapter-"*.whl)
+[[ "${#emp_client_wheels[@]}" == 1 && -f "${emp_client_wheels[0]}" ]]
+[[ "${#emp_adapter_wheels[@]}" == 1 && -f "${emp_adapter_wheels[0]}" ]]
+emp_python_client="$(basename "${emp_client_wheels[0]}")"
+emp_python_adapter="$(basename "${emp_adapter_wheels[0]}")"
 python3 -m venv "$emp_work/python-consumer"
-"$emp_work/python-consumer/bin/python" -m pip install --no-index "${emp_wheels[0]}"
+"$emp_work/python-consumer/bin/python" -m pip install --no-index "${emp_client_wheels[0]}" "${emp_adapter_wheels[0]}"
 (
     cd "$emp_work"
     python-consumer/bin/emp-mcp-python --help >/dev/null
     python-consumer/bin/python -I -c 'from enterprise_mcp_client import EnterpriseMcpClient, resolve_connection_profile'
+    python-consumer/bin/python -I -c 'from enterprise_mcp_adapter import ReadAdapter'
 )
-cp "${emp_wheels[0]}" "$emp_out/$emp_python_client"
-printf 'Verified offline installation of %s.\n' "$emp_python_client"
+cp "${emp_client_wheels[0]}" "${emp_adapter_wheels[0]}" "$emp_out/"
+printf 'Verified offline installation of %s and %s.\n' "$emp_python_client" "$emp_python_adapter"
 docker save "$emp_image" | gzip -n >"$emp_out/enterprise-mcp-image-linux-$emp_arch-$emp_version.tar.gz"
-printf 'version=%s\nrevision=%s\nimage=%s\narchitecture=linux/%s\nclient_package=%s\npython_client_package=%s\n' \
+printf 'version=%s\nrevision=%s\nimage=%s\narchitecture=linux/%s\nclient_package=%s\npython_client_package=%s\npython_adapter_package=%s\n' \
     "$emp_version" "$emp_revision" "$(docker image inspect "$emp_image" --format '{{.Id}}')" "$emp_arch" \
-    "$emp_client" "$emp_python_client" >"$emp_out/BUILD-METADATA"
+    "$emp_client" "$emp_python_client" "$emp_python_adapter" >"$emp_out/BUILD-METADATA"
 (
     cd "$emp_out"
     sha256sum backend.cdx.json console.cdx.json BUILD-METADATA \
         "enterprise-mcp-$emp_version.jar" "enterprise-mcp-deployment-$emp_version.tar.gz" \
         "enterprise-mcp-image-linux-$emp_arch-$emp_version.tar.gz" \
-        "enterprise-mcp-source-$emp_version.zip" "$emp_client" "$emp_python_client" >SHA256SUMS
+        "enterprise-mcp-source-$emp_version.zip" "$emp_client" "$emp_python_client" "$emp_python_adapter" >SHA256SUMS
     sha256sum --strict --check SHA256SUMS
 )

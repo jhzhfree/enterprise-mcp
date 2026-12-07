@@ -6,6 +6,7 @@ umask 077
 emp_run="$(mktemp -d)"
 emp_name="emp-prod-$$"
 emp_ca="$emp_run/ca.crt"
+emp_adapter_image=python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
 emp_db_image=mysql:8.4@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
 emp_host_pid=
 emp_image="enterprise-mcp:verify-$$"
@@ -19,7 +20,7 @@ cleanup() {
         wait "$emp_host_pid" 2>/dev/null || true
     fi
     if [[ "$status" != 0 ]]; then
-        for failed_log in "$emp_name-publisher-1" "$emp_name-dual-publisher-1" "$emp_name-restore-publisher-1"; do
+        for failed_log in "$emp_name-publisher-1" "$emp_name-dual-publisher-1" "$emp_name-restore-publisher-1" "$emp_name-adapter"; do
             docker logs --tail 30 "$failed_log" 2>/dev/null || true
         done
         for host_log in "$emp_run/baseline.log" "$emp_run/migrated.log"; do
@@ -27,7 +28,7 @@ cleanup() {
         done
     fi
     docker rm -fv "$emp_name-publisher-1" "$emp_name-dual-publisher-1" "$emp_name-restore-publisher-1" \
-        "$emp_name-db" "$emp_name-restored" >/dev/null 2>&1 || true
+        "$emp_name-db" "$emp_name-restored" "$emp_name-adapter" >/dev/null 2>&1 || true
     docker network rm "$emp_name" >/dev/null 2>&1 || true
     docker image rm "$emp_image" >/dev/null 2>&1 || true
     rm -rf -- "$emp_run"
@@ -105,6 +106,63 @@ stop_host() {
     emp_host_pid=
 }
 
+start_adapter() {
+    tls_cert "$emp_run/adapter-tls" inventory-adapter.test 'DNS:inventory-adapter.test'
+    mkdir -m 0755 "$emp_run/adapter-src"
+    install -m 0444 integrations/python/{enterprise_mcp_adapter,inventory_adapter}.py "$emp_run/adapter-src/"
+    python3 - "$emp_run" <<'PYTHON'
+import json
+from pathlib import Path
+import secrets
+import sys
+
+run = Path(sys.argv[1])
+catalog = json.loads(Path("docs/examples/inventory-adapter.connectors.json").read_text())
+names = {entry[field] for entry in catalog for field in ("assertionKeyEnv", "credentialEnv") if field in entry}
+bindings = []
+for name in sorted(names):
+    value = secrets.token_urlsafe(32)
+    secret = run / "container-secrets" / name
+    secret.write_text(value)
+    secret.chmod(0o444)
+    bindings.append(f"{name}={value}\n")
+(run / "adapter.env").write_text("".join(bindings))
+PYTHON
+    docker run --detach --name "$emp_name-adapter" --network "$emp_name" --user 10001:10001 --read-only \
+        --cap-drop ALL --security-opt no-new-privileges --env-file "$emp_run/adapter.env" \
+        --mount "type=bind,src=$emp_run/adapter-src,dst=/opt/adapter,readonly" \
+        --mount "type=bind,src=$emp_run/adapter-tls,dst=/run/adapter-tls,readonly" "$emp_adapter_image" sh -ec '
+            until test -r /opt/adapter/connectors.json; do sleep 1; done
+            exec python3 -B /opt/adapter/inventory_adapter.py --catalog /opt/adapter/connectors.json \
+                --bind 0.0.0.0 --cert /run/adapter-tls/tls.crt --tls-key /run/adapter-tls/tls.key
+        ' >/dev/null
+    local adapter_ip
+    adapter_ip="$(docker inspect "$emp_name-adapter" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')"
+    test -n "$adapter_ip"
+    python3 - "$emp_run" "$adapter_ip" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+run = Path(sys.argv[1])
+catalog = json.loads(Path("docs/examples/inventory-adapter.connectors.json").read_text())
+for entry in catalog:
+    entry.update(origin="https://inventory-adapter.test:9443", pinnedIpv4=sys.argv[2])
+config = run / "app-tls" / "adapter.connectors.json"
+config.write_text(json.dumps(catalog))
+config.chmod(0o444)
+(run / "adapter-src" / "connectors.json").hardlink_to(config)
+PYTHON
+    for ((attempt=0; attempt<20; attempt++)); do
+        if docker exec "$emp_name-adapter" python3 -I -c "import socket; socket.create_connection(('127.0.0.1', 9443), 1).close()" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    printf 'Timed out waiting for the independent HTTPS adapter.\n' >&2
+    return 1
+}
+
 emp_stage='fixture credentials and TLS certificates'
 python3 scripts/local-config.py "$emp_run"
 source "$emp_run/database.env"
@@ -160,13 +218,15 @@ if [[ -n "${EMP_UPGRADE_REF:-}" ]]; then
     printf 'Verified upgrade from %s with the original publication and REST binding.\n' "$EMP_UPGRADE_REF"
 fi
 
+emp_stage='independent HTTPS adapter startup'
+start_adapter
 emp_stage='publisher image build'
 docker build -q -t "$emp_image" .
 emp_port="$(free_port)"
 emp_https="https://localhost:$emp_port"
 export EMP_IMAGE="$emp_image" EMP_PUBLIC_ORIGIN="$emp_https" EMP_NETWORK="$emp_name"
 export EMP_DB_USER=emp EMP_CONFIG_DIR="$emp_run/app-tls" EMP_SECRETS_DIR="$emp_run/container-secrets"
-export EMP_BOOTSTRAP_FILE=/run/emp/operators.json EMP_CONNECTORS_FILE= EMP_OAUTH_CONFIG_FILE=
+export EMP_BOOTSTRAP_FILE=/run/emp/operators.json EMP_CONNECTORS_FILE=/run/emp/adapter.connectors.json EMP_OAUTH_CONFIG_FILE=
 export EMP_LISTEN_ADDRESS=127.0.0.1 EMP_ENABLE_WRITES=false EMP_MODERN_ENABLED=true EMP_MANAGEMENT_BIND=127.0.0.1
 export EMP_MCP_API_KEYS_ENABLED=true EMP_ADMIN_API_KEYS_ENABLED=true
 export EMP_JAVA_OPTIONS='-Djavax.net.ssl.trustStore=/run/emp/trust.p12 -Djavax.net.ssl.trustStorePassword=changeit'
@@ -178,6 +238,9 @@ if [[ ! -f "$emp_run/release-smoke.json" ]]; then
 fi
 emp_stage='published capabilities and console over HTTPS'
 python3 scripts/release-smoke.py check "$emp_https" "$emp_run" --ca "$emp_ca" --modern
+emp_stage='registered upstream invocation over HTTPS'
+python3 scripts/release-smoke.py adapter-seed "$emp_https" "$emp_run" --ca "$emp_ca"
+emp_stage='published capabilities and console over HTTPS'
 PYTHONPATH="$PWD/integrations/python/client" EMP_E2E_URL="$emp_https" \
     EMP_CLIENT_TEST_STATE="$emp_run/release-smoke.json" EMP_CLIENT_TEST_CA="$emp_ca" \
     python3 -B integrations/python/client/tests/test_client.py \
@@ -219,4 +282,5 @@ emp_restore="https://localhost:$emp_restore_port"
 EMP_PUBLIC_ORIGIN="$emp_restore" compose_up "$emp_name-restore" "$emp_restore_port" "jdbc:mysql://restored-database:3306/emp?$emp_db_query"
 wait_http "$emp_restore/readyz" 200
 python3 scripts/release-smoke.py check "$emp_restore" "$emp_run" --ca "$emp_ca" --modern
+python3 scripts/release-smoke.py adapter-check "$emp_restore" "$emp_run" --ca "$emp_ca"
 printf 'Verified MySQL outage recovery and logical backup restoration into a separate database.\n'

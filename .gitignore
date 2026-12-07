@@ -7,6 +7,7 @@ test-results/
 __pycache__/
 *.egg-info/
 /integrations/python/client/build/
+/integrations/python/build/
 *.log
 .env
 .env.*

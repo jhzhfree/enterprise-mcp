@@ -19,6 +19,9 @@ URI = "emp://release/backup-guide"
 TEXT = "MCP release smoke and recovery fixture"
 API = "/api/admin/v1"
 STATE_FILE = "release-smoke.json"
+ADAPTER_SERVICE = "adapter-inspection"
+ADAPTER_STATE = "adapter-smoke.json"
+ADAPTER_TOOLS = {"adapter_disk_path": "inventory_disk_read", "adapter_disk_query": "inventory_disk_lookup"}
 LEGACY = f"/mcp/acme/{SERVICE}/legacy"
 MODERN = f"/mcp/acme/{SERVICE}/modern"
 
@@ -47,7 +50,7 @@ class Client:
         result = self.send(method, API + path, body, {"Authorization": "Bearer " + key}, status)[0]
         return json.loads(result)["data"]
 
-    def rpc(self, key, method, params=None, *, modern=False, status=200):
+    def rpc(self, key, method, params=None, *, modern=False, status=200, service=SERVICE):
         params = dict(params or {})
         headers = {"Authorization": "Bearer " + key, "Accept": "application/json, text/event-stream"}
         if modern:
@@ -58,7 +61,10 @@ class Client:
             }
             if method == "resources/read":
                 headers["Mcp-Name"] = params["uri"]
-        data, response_headers = self.send("POST", MODERN if modern else LEGACY,
+            elif method == "tools/call":
+                headers["Mcp-Name"] = params["name"]
+        endpoint = f"/mcp/acme/{service}/" + ("modern" if modern else "legacy")
+        data, response_headers = self.send("POST", endpoint,
                                            {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, headers, status)
         message = json.loads(data)
         if status != 200:
@@ -79,7 +85,6 @@ def seed(client, work, use_demo):
     operators = keys(work)
     author, reviewer = operators["AUTHOR"], operators["REVIEWER"]
     service = "/services/" + SERVICE
-    client.admin(author, "POST", "/services", {"slug": SERVICE, "name": "Release smoke"}, 201)
     capabilities = [{"kind": "RESOURCE", "key": URI, "title": "Recovery guide", "text": TEXT}]
     scopes = [{"kind": "RESOURCE", "key": URI, "discover": True, "use": True, "allowedAssets": []}]
     if use_demo:
@@ -91,8 +96,20 @@ def seed(client, work, use_demo):
             "outputSchema": schema({"asset_id": "string", "mount": "string", "usage_percent": "number"}),
         })
         scopes.append({"kind": "TOOL", "key": tool, "discover": True, "use": True, "allowedAssets": ["SERVER-001"]})
+    release_id = publish_fixture(client, author, reviewer, SERVICE, "Release smoke", capabilities)
+    client.admin(author, "POST", "/subjects", {"slug": AGENT, "name": "Release smoke Agent"}, 201)
+    issued = client.admin(author, "POST", f"/subjects/{AGENT}/api-keys", {"days": 1}, 201)
+    client.admin(author, "PUT", service + "/grants/" + AGENT,
+                 {"expectedPolicyEpoch": 0, "connect": True, "capabilities": scopes})
+    (work / STATE_FILE).write_text(json.dumps({"agent": issued["secret"], "release": release_id}))
+    print("Seeded an independently reviewed release and scoped Agent.", flush=True)
+
+
+def publish_fixture(client, author, reviewer, slug, title, capabilities):
+    service = "/services/" + slug
+    client.admin(author, "POST", "/services", {"slug": slug, "name": title}, 201)
     client.admin(author, "PUT", service + "/draft",
-                 {"expectedDraftVersion": 0, "draft": {"name": "Release smoke", "capabilities": capabilities}})
+                 {"expectedDraftVersion": 0, "draft": {"name": title, "capabilities": capabilities}})
     report = client.admin(author, "POST", service + "/tests", {"expectedDraftVersion": 1}, 201)
     if not report["passed"]:
         raise RuntimeError("Release fixtures did not validate")
@@ -104,17 +121,57 @@ def seed(client, work, use_demo):
         "manifestHash": release["manifestHash"], "approve": True, "note": "Fresh isolated release database",
     })
     client.admin(author, "POST", candidate + "/activate", {"manifestHash": release["manifestHash"], "expectedEpoch": 0})
-    client.admin(author, "POST", "/subjects", {"slug": AGENT, "name": "Release smoke Agent"}, 201)
-    issued = client.admin(author, "POST", f"/subjects/{AGENT}/api-keys", {"days": 1}, 201)
-    client.admin(author, "PUT", service + "/grants/" + AGENT,
-                 {"expectedPolicyEpoch": 0, "connect": True, "capabilities": scopes})
-    (work / STATE_FILE).write_text(json.dumps({"agent": issued["secret"], "release": release["id"]}))
-    print("Seeded an independently reviewed release and scoped Agent.", flush=True)
+    return release["id"]
 
 
 def schema(fields):
     return {"type": "object", "properties": {key: {"type": value} for key, value in fields.items()},
             "required": list(fields), "additionalProperties": False}
+
+
+def seed_adapter(client, work):
+    operators = keys(work)
+    author = operators["AUTHOR"]
+    capabilities = []
+    for tool, operation in ADAPTER_TOOLS.items():
+        fields, arguments = {"asset_id": "string"}, {"asset_id": "SERVER-001"}
+        if tool == "adapter_disk_path":
+            fields["include_tmpfs"], arguments["include_tmpfs"] = "boolean", True
+        capabilities.append({
+            "kind": "TOOL", "key": tool, "title": tool, "operation": operation,
+            "sampleArguments": arguments, "inputSchema": schema(fields),
+            "outputSchema": schema({"asset_id": "string", "mount": "string", "usage_percent": "number"}),
+        })
+    publish_fixture(client, author, operators["REVIEWER"], ADAPTER_SERVICE, "Independent adapter", capabilities)
+    subject = "inventory-agent"
+    client.admin(author, "POST", "/subjects", {"slug": subject, "name": "Adapter smoke Agent"}, 201)
+    issued = client.admin(author, "POST", f"/subjects/{subject}/api-keys", {"days": 1}, 201)
+    # Both assets are allowed by Publisher. The adapter applies its own narrower business scope.
+    scopes = [{"kind": "TOOL", "key": tool, "discover": True, "use": True,
+               "allowedAssets": ["SERVER-001", "SERVER-002"]} for tool in ADAPTER_TOOLS]
+    client.admin(author, "PUT", f"/services/{ADAPTER_SERVICE}/grants/{subject}",
+                 {"expectedPolicyEpoch": 0, "connect": True, "capabilities": scopes})
+    (work / ADAPTER_STATE).write_text(json.dumps({"agent": issued["secret"]}))
+
+
+def check_adapter(client, work):
+    key = json.loads((work / ADAPTER_STATE).read_text())["agent"]
+    for modern in (False, True):
+        for tool in ADAPTER_TOOLS:
+            arguments = {"asset_id": "SERVER-001"}
+            if tool == "adapter_disk_path":
+                arguments["include_tmpfs"] = True
+            params = {"name": tool, "arguments": arguments}
+            data = client.rpc(key, "tools/call", params, modern=modern, service=ADAPTER_SERVICE)
+            if data.get("isError") or data.get("structuredContent") != {
+                "asset_id": "SERVER-001", "mount": "/", "usage_percent": 68,
+            }:
+                raise RuntimeError(f"The HTTPS adapter did not return the expected result for {tool}")
+            arguments["asset_id"] = "SERVER-002"
+            denied = client.rpc(key, "tools/call", params, modern=modern, service=ADAPTER_SERVICE)
+            if not denied.get("isError") or not denied["content"][0]["text"].startswith("ASSET_UNAVAILABLE:"):
+                raise RuntimeError(f"The HTTPS adapter did not enforce the business scope for {tool}")
+    print("Verified signed path and query bindings against the independent HTTPS adapter in both protocols.", flush=True)
 
 
 def check_onboarding(client, author, release_id):
@@ -222,7 +279,7 @@ def load_test(urls, context, key, seconds, rate):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=["seed", "check", "outage", "load"])
+    parser.add_argument("stage", choices=["seed", "check", "adapter-seed", "adapter-check", "outage", "load"])
     parser.add_argument("url")
     parser.add_argument("working_directory", type=Path)
     parser.add_argument("--ca")
@@ -239,6 +296,11 @@ def main():
         seed(client, work, options.demo)
     elif options.stage == "check":
         check(client, work, options.modern, options.demo)
+    elif options.stage == "adapter-seed":
+        seed_adapter(client, work)
+        check_adapter(client, work)
+    elif options.stage == "adapter-check":
+        check_adapter(client, work)
     elif options.stage == "outage":
         state = json.loads((work / STATE_FILE).read_text())
         client.send("GET", "/livez")
