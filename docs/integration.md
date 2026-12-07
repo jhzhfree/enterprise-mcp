@@ -12,11 +12,12 @@
 |---|---|---|
 | 已支持远程 MCP 的 IDE、Agent 框架或应用 | 使用客户端自带的 Streamable HTTP | 复制运行端点。按客户端支持的协议版本和认证能力选择配置。 |
 | 自有 Node.js 或 TypeScript 服务 | 内嵌 `EnterpriseMcpClient` | 每个端点和 Agent 身份建立自己的客户端。静态 Bearer 或按请求提供认证头。 |
-| Java、Python、Go、.NET 等服务 | 使用相应语言的 MCP 客户端，或运行独立 CLI | 优先使用 SDK 的远程 HTTP 传输。无法增加语言依赖时，通过进程 stdin/stdout 交换 JSON。 |
-| 独立任务、容器、CI 或传统应用 | 用 `emp-mcp` CLI 预检和调用 | 运行时注入端点与 Agent 凭证。预检只连接和发现。 |
+| Python 服务、数据任务或自动化脚本 | 内嵌 `enterprise_mcp_client` | 使用同一份 JSON 配置，支持 Legacy、Modern 和企业私有 CA。 |
+| Java、Go、.NET 等服务 | 使用相应语言的 MCP 客户端，或运行独立 CLI | 优先使用 SDK 的远程 HTTP 传输。无法增加语言依赖时，通过进程 stdin/stdout 交换 JSON。 |
+| 独立任务、容器、CI 或传统应用 | 用 `emp-mcp` 或 `emp-mcp-python` 预检和调用 | 运行时注入端点与 Agent 凭证。预检只连接和发现。 |
 | 仅支持 stdio 的桌面客户端 | 用 `emp-mcp-stdio` 转发至 Legacy 端点 | 每个子进程固定一个端点和一个 Agent 身份。由启动器注入凭证。 |
 | Web、移动端或浏览器扩展 | 经应用服务端调用 MCP | 在服务端做用户身份映射、业务授权与凭证管理。客户端通过应用原有接口请求业务能力。 |
-| 内网、隔离区或离线部署 | 在可达的信任区部署 Publisher 及适配器 | 使用内部 HTTPS 域名和受信证书。Node 包可从源码打包后随应用一起交付。 |
+| 内网、隔离区或离线部署 | 在可达的信任区部署 Publisher 及适配器 | 使用内部 HTTPS 域名和受信证书。Node.js 安装包与 Python wheel 可随应用一起离线交付。 |
 
 ### 协议和身份
 
@@ -28,6 +29,8 @@
 两种端点均使用 Streamable HTTP。选用客户端时先核对目标版本的传输、标头和认证支持。Agent 可使用部署允许的 API Key 或适用于该端点的企业 OAuth 访问令牌。若发行方要求 DPoP，调用方须为每个 HTTP 请求签发 proof，按对应端点受众获取访问令牌。管理控制台身份用于配置发布与权限，业务程序使用单独的 Agent 身份。[生产认证配置](production.md)
 
 ### 软件内嵌
+
+#### Node.js / TypeScript
 
 Node.js 22.12+ 应用可下载 GitHub Release 随附的客户端安装包并离线安装。源码目录中的 `integrations/node/client.mjs` 支持直接导入。[获取正式版安装包](https://github.com/jhzhfree/enterprise-mcp/releases/tag/v1.3.0)
 
@@ -58,6 +61,36 @@ do {
 
 短期令牌或 DPoP 可用 `authorize({ endpoint, method, signal })` 提供 `Authorization` 和可选的 `DPoP` 标头。回调由应用接入企业令牌服务，依据每次请求的 URL 和 HTTP 方法签名，并遵守中止信号。网络请求有可配置超时，请求方法可接收 `AbortSignal`。调用方从凭证管理器读取凭证，为各应用和环境独立签发、授权和轮换。
 
+#### Python
+
+使用 Python 3.10 或更高版本。先在构建环境生成 wheel，再将它复制到应用环境离线安装。客户端运行时只使用 Python 标准库。
+
+```bash
+python3 -m pip wheel --no-deps --wheel-dir dist ./integrations/python/client
+python3 -m pip install --no-index ./dist/enterprise_mcp_publisher_client-0.1.0-py3-none-any.whl
+```
+
+在服务的 **软件接入 → 内嵌 Python** 复制对应端点的代码。已有接入配置时，可直接读取配置并选择协议。
+
+```python
+import json
+import os
+
+from enterprise_mcp_client import EnterpriseMcpClient, resolve_connection_profile
+
+with open("enterprise-mcp-acme-asset-inspection-connection.json", encoding="utf-8") as file:
+    connection = resolve_connection_profile(json.load(file), protocol="legacy")
+client = EnterpriseMcpClient(**connection, token=os.environ["EMP_AGENT_KEY"])
+page = client.list_tools()
+print([tool["name"] for tool in page["tools"]])
+```
+
+SDK 可分页发现工具、资源、资源模板和提示词，并调用工具、读取资源或渲染提示词。`cursor` 接收服务返回的原始 `nextCursor` 字符串。结果保留 `isError`、`structuredContent` 等 MCP 字段。
+
+私有 CA 通过 `ca_file="/etc/company/publisher-ca.pem"` 加入系统信任，连接仍校验服务端证书及主机名。超时 `timeout` 的单位为秒，适用于网络套接字操作。客户端使用同步 I/O。需短期凭证或 DPoP 时，应用可传入 `authorize(endpoint, method)` 回调，为每次请求从企业凭证系统提供 `Authorization` 和可选的 `DPoP` 标头。
+
+#### Java
+
 Java 可沿用官方 MCP Java SDK 的 Streamable HTTP 客户端，运行时请求定制器注入 Agent 认证头。服务端回归覆盖该 SDK 的 Legacy 和 Modern 交互。[Java 调用与断言示例](../backend/src/test/java/io/enterprisemcp/PublisherFlowTest.java)
 
 ### 独立进程与自动化
@@ -81,6 +114,17 @@ emp-mcp check --profile enterprise-mcp-acme-asset-inspection-connection.json \
 ```
 
 `check` 在 stdout 输出 JSON 报告。可按 `ok` 和退出码判断成功，按 `stage` 区分 `configuration`、`connection`、`discovery` 和 `tool` 阶段。指定 `--expect-tool` 时会沿游标查询，`checkedPages` 记录已检查页数。预检使用连接和工具发现方法，工具执行由显式的 `call` 命令触发。
+
+已安装 Python 客户端的任务可用 `emp-mcp-python` 或 `python -m enterprise_mcp_client` 运行相同的预检与调用流程。两个 CLI 可复用接入配置、`EMP_AGENT_KEY` 和 JSON 预检报告字段。
+
+```bash
+emp-mcp-python check --profile enterprise-mcp-acme-asset-inspection-connection.json \
+  --protocol legacy --expect-tool server_disk_usage
+printf '%s' '{"asset_id":"SERVER-001"}' | emp-mcp-python call server_disk_usage \
+  --profile enterprise-mcp-acme-asset-inspection-connection.json --protocol legacy
+```
+
+连接私有 CA 签发的 HTTPS 端点时，可为 Python CLI 传入 `--ca-file /etc/company/publisher-ca.pem`。
 
 HTTP 失败时可查看 `error.httpStatus`、服务返回的 `error.problemCode` 与请求 ID。遇到 401 先核对凭证、令牌受众和 DPoP 要求。403 时检查主体角色或 scope。404 时从管理控制台核对端点、服务启停和 Agent 的连接授权。连接成功但目标能力不可见时，检查服务的活动发布和该 Agent 的发现授权。
 

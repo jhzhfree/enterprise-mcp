@@ -45,6 +45,8 @@ if ! curl -fsS --noproxy 127.0.0.1 "$EMP_E2E_URL/readyz" >/dev/null; then
 fi
 python3 scripts/release-smoke.py seed "$EMP_E2E_URL" "$emp_config_dir" --demo
 EMP_CLIENT_TEST_STATE="$emp_config_dir/release-smoke.json" node --test integrations/node/client.test.mjs
+PYTHONPATH="$PWD/integrations/python/client" EMP_CLIENT_TEST_STATE="$emp_config_dir/release-smoke.json" \
+    python3 -B -m unittest discover -v -s integrations/python/client/tests
 if [[ "${EMP_UI_TEST:-0}" == 1 ]]; then
     npm --prefix frontend run test:e2e
 fi

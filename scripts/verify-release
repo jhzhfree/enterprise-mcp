@@ -178,6 +178,10 @@ if [[ ! -f "$emp_run/release-smoke.json" ]]; then
 fi
 emp_stage='published capabilities and console over HTTPS'
 python3 scripts/release-smoke.py check "$emp_https" "$emp_run" --ca "$emp_ca" --modern
+PYTHONPATH="$PWD/integrations/python/client" EMP_E2E_URL="$emp_https" \
+    EMP_CLIENT_TEST_STATE="$emp_run/release-smoke.json" EMP_CLIENT_TEST_CA="$emp_ca" \
+    python3 -B integrations/python/client/tests/test_client.py \
+    LivePublisherTest.test_reads_live_publisher LivePublisherTest.test_validates_private_ca_in_cli
 curl --fail --silent --noproxy localhost --cacert "$emp_ca" -D "$emp_run/headers" "$emp_https/" -o "$emp_run/index.html"
 grep -qi '^Strict-Transport-Security:' "$emp_run/headers"
 grep -q '<div id="app">' "$emp_run/index.html"

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enterprise-mcp-publisher-client"
+version = "0.1.0"
+description = "Streamable HTTP client for Enterprise MCP Publisher"
+requires-python = ">=3.10"
+
+[project.scripts]
+emp-mcp-python = "enterprise_mcp_client.__main__:main"
+
+[tool.setuptools]
+packages = ["enterprise_mcp_client"]

@@ -6,7 +6,7 @@
 
 ## 从零启动
 
-需要 **JDK 21、Maven 3.9、Node.js 22.12+、Python 3、Docker Compose v2**。
+需要 **JDK 21、Maven 3.9、Node.js 22.12+、Python 3.10+、Docker Compose v2**。
 
 ```bash
 ./scripts/dev
@@ -46,7 +46,7 @@ unset EMP_AGENT_KEY
 
 ## 接入其他软件
 
-在服务的 **软件接入** 页选择原生 MCP、内嵌 Node.js/TypeScript、独立 CLI 或 stdio 桌面宿主。已有 REST 接口可直接登记按路径或查询参数接收资产编号的操作。既有应用可内嵌 HTTP 处理器，也可部署独立的签名认证适配器工程。[接入方式与可运行示例](docs/integration.md)
+在服务的 **软件接入** 页选择原生 MCP、内嵌 Node.js/TypeScript 或 Python、独立 CLI 或 stdio 桌面宿主。已有 REST 接口可直接登记按路径或查询参数接收资产编号的操作。既有应用可内嵌 HTTP 处理器，也可部署独立的签名认证适配器工程。[接入方式与可运行示例](docs/integration.md)
 
 **下载接入配置** 可将协议、端点和部署启用的认证方式交给应用或 CI。使用 `emp-mcp check --profile <文件> --expect-tool <工具名>` 检查连接和工具发现，Agent 凭证由运行环境提供。[接入预检说明](docs/integration.md#独立进程与自动化)
 
@@ -60,7 +60,7 @@ unset EMP_AGENT_KEY
 ./scripts/verify
 ```
 
-该命令使用独立的临时 MySQL 容器与随机凭证，执行前端类型检查、生产构建、Flyway 迁移和后端集成测试。Java SDK、Node.js 客户端、CLI 和 stdio 中继连接运行中的测试服务，适配器测试校验签名与业务授权。临时数据库在测试完成后删除。
+该命令使用独立的临时 MySQL 容器与随机凭证，执行前端类型检查、生产构建、Flyway 迁移和后端集成测试。Java SDK、Node.js 和 Python 客户端、CLI 和 stdio 中继连接运行中的测试服务，适配器测试校验签名与业务授权。临时数据库在测试完成后删除。
 
 运行浏览器端到端验证时，先安装 Playwright Chromium，或使用本机已安装的 Chromium。测试会启动打包后的 JAR，完成真实控制台审批、Agent 调用、审计和凭证撤销。
 
@@ -79,7 +79,7 @@ EMP_LOAD_SECONDS=60 ./scripts/verify-release
 ./scripts/package-release
 ```
 
-指定 `EMP_UPGRADE_REF=v1.2.0` 可演练从上一正式版升级，并核对已发布的能力、授权和 REST 绑定。打包命令输出 JAR、容器、部署文件、源码 ZIP、Node.js 客户端安装包、SBOM 和 SHA-256 清单。
+指定 `EMP_UPGRADE_REF=v1.3.0` 可演练从正式版升级，并核对已发布的能力、授权和 REST 绑定。打包命令使用 Python 的 `pip` 与 `venv`，输出 JAR、容器、部署文件、源码 ZIP、Node.js 安装包、Python wheel、SBOM 和 SHA-256 清单。
 
 ## 文档
 

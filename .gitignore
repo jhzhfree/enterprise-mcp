@@ -4,6 +4,9 @@ node_modules/
 dist/
 playwright-report/
 test-results/
+__pycache__/
+*.egg-info/
+/integrations/python/client/build/
 *.log
 .env
 .env.*

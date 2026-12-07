@@ -9,7 +9,9 @@ const emit = defineEmits<{ checkAccess: [] }>()
 const instructions = {
   http: '在客户端选择 Streamable HTTP，使用管理员分配的 Agent 凭证。配置字段名称以客户端版本为准。',
   embedded: '安装源码中的 integrations/node 包，在应用服务端提供 Agent 凭证。',
+  python: '安装 integrations/python/client 生成的 wheel，在应用进程中提供 Agent 凭证。',
   cli: '将下载的 JSON 放在当前目录，并为进程设置 EMP_AGENT_KEY。预检只连接和发现工具。',
+  pythonCli: '在已安装 Python 客户端的环境中运行。将下载的 JSON 放在当前目录，并为进程设置 EMP_AGENT_KEY。',
   stdio: '将脚本路径改为本机绝对路径，由宿主进程向子进程注入 EMP_AGENT_KEY。',
 }
 const kind = ref<keyof typeof instructions>('http')
@@ -44,8 +46,21 @@ const example = computed(() => {
         '})',
         'const { tools, nextCursor } = await client.listTools()',
       ].join('\n')
+    case 'python':
+      return [
+        bearer.value ? 'import os' : 'from authorize import authorize',
+        'from enterprise_mcp_client import EnterpriseMcpClient',
+        '',
+        'client = EnterpriseMcpClient(',
+        '    ' + JSON.stringify(endpoint.value) + ',',
+        bearer.value ? '    token=os.environ["EMP_AGENT_KEY"],' : '    authorize=authorize,',
+        ')',
+        'page = client.list_tools()',
+      ].join('\n')
     case 'cli':
       return 'node integrations/node/cli.mjs check --profile ' + filename.value + ' --protocol ' + selectedEndpoint.value.protocol
+    case 'pythonCli':
+      return 'python -m enterprise_mcp_client check --profile ' + filename.value + ' --protocol ' + selectedEndpoint.value.protocol
     case 'stdio':
       return JSON.stringify({ mcpServers: { [props.profile.service]: {
         command: 'node',
@@ -87,7 +102,9 @@ watch(example, () => { status.value = '' })
         <select v-model="kind" aria-labelledby="integration-kind-label">
           <option value="http">原生 MCP 客户端</option>
           <option value="embedded">内嵌 Node.js / TypeScript</option>
-          <option v-if="bearer" value="cli">独立进程 / CI</option>
+          <option value="python">内嵌 Python</option>
+          <option v-if="bearer" value="cli">独立进程 / CI（Node.js）</option>
+          <option v-if="bearer" value="pythonCli">独立进程 / CI（Python）</option>
           <option v-if="bearer" value="stdio">仅支持 stdio 的客户端</option>
         </select>
       </label>
