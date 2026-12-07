@@ -69,8 +69,10 @@ class ReadAdapterTest(unittest.TestCase):
         status, payload = self.adapter.response("GET", PATH_TARGET + "?includeTmpfs=true",
                                                 token(READ_KEY, audience=READ), "Bearer fixture-service-token")
         self.assertEqual((status, payload["assetId"]), (200, "SERVER-001"))
+        self.assertEqual(self.adapter.response("GET", PATH_TARGET, token(READ_KEY, audience=READ),
+                                               "Bearer fixture-service-token")[0], 200)
         caller = Caller("acme", "inventory-agent", "SERVER-001")
-        self.assertEqual(self.invocations, [(caller, {}), (caller, {"includeTmpfs": "true"})])
+        self.assertEqual(self.invocations, [(caller, {}), (caller, {"includeTmpfs": "true"}), (caller, {})])
 
     def test_rejects_mismatched_route_tenant_asset_key_and_write_assertions_before_callback(self):
         for assertion in (token(READ_KEY), token(tenant="nova"), token(asset="SERVER-002"),

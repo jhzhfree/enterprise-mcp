@@ -135,8 +135,10 @@ class _Operation:
     def parameters(self, match, raw_query):
         if re.search(r"%(?![0-9a-fA-F]{2})", raw_query):
             raise ValueError("Invalid query encoding.")
-        pairs = parse_qsl(raw_query, keep_blank_values=True, strict_parsing=True, errors="strict",
-                         max_num_fields=len(self.query_fields) + (self.asset_query is not None))
+        pairs = []
+        if raw_query:
+            pairs = parse_qsl(raw_query, keep_blank_values=True, strict_parsing=True, errors="strict",
+                              max_num_fields=len(self.query_fields) + (self.asset_query is not None))
         query = dict(pairs)
         asset = match.group("asset") if self.asset_query is None else query.pop(self.asset_query, None)
         if (len(pairs) != len(query) + (self.asset_query is not None) or not _matches(ASSET, asset)

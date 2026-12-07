@@ -134,12 +134,14 @@ def seed_adapter(client, work):
     author = operators["AUTHOR"]
     capabilities = []
     for tool, operation in ADAPTER_TOOLS.items():
-        fields, arguments = {"asset_id": "string"}, {"asset_id": "SERVER-001"}
+        input_schema = schema({"asset_id": "string"})
+        arguments = {"asset_id": "SERVER-001"}
         if tool == "adapter_disk_path":
-            fields["include_tmpfs"], arguments["include_tmpfs"] = "boolean", True
+            input_schema["properties"]["include_tmpfs"] = {"type": "boolean"}
+            arguments["include_tmpfs"] = True
         capabilities.append({
             "kind": "TOOL", "key": tool, "title": tool, "operation": operation,
-            "sampleArguments": arguments, "inputSchema": schema(fields),
+            "sampleArguments": arguments, "inputSchema": input_schema,
             "outputSchema": schema({"asset_id": "string", "mount": "string", "usage_percent": "number"}),
         })
     publish_fixture(client, author, operators["REVIEWER"], ADAPTER_SERVICE, "Independent adapter", capabilities)
@@ -159,7 +161,7 @@ def check_adapter(client, work):
     for modern in (False, True):
         for tool in ADAPTER_TOOLS:
             arguments = {"asset_id": "SERVER-001"}
-            if tool == "adapter_disk_path":
+            if modern and tool == "adapter_disk_path":
                 arguments["include_tmpfs"] = True
             params = {"name": tool, "arguments": arguments}
             data = client.rpc(key, "tools/call", params, modern=modern, service=ADAPTER_SERVICE)
