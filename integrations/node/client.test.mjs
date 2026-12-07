@@ -132,6 +132,57 @@ test('check looks past the first page to verify visibility without calling tools
   assert.equal(missing.error.code, 'TOOL_NOT_VISIBLE')
 })
 
+test('checks complete discovery across capability kinds and reports later unexpected keys', async t => {
+  const discovered = {
+    'server/discover': { supportedVersions: ['2026-07-28'] },
+    'resources/list': { resources: [{ uri: 'emp://inventory/guide' }] },
+    'resources/templates/list': { resourceTemplates: [{ uriTemplate: 'inventory://assets/{asset_id}' }] },
+    'prompts/list': { prompts: [{ name: 'inspection_report' }] },
+  }
+  const methods = []
+  const listener = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const { method, id, params } = JSON.parse(Buffer.concat(chunks))
+    methods.push(method)
+    let result = discovered[method]
+    if (method === 'tools/list') {
+      result = params.cursor === 'next+=' ? { tools: [{ name: 'other_tool' }] }
+        : { tools: [{ name: tool }], nextCursor: 'next+=' }
+    }
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+  })
+  listener.listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  t.after(() => new Promise(resolve => listener.close(resolve)))
+  const dir = mkdtempSync(join(tmpdir(), 'emp-discovery-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'discovery.json')
+  const flags = ['check', '--expect-discovery', path]
+  const options = { endpoint: `http://127.0.0.1:${listener.address().port}/modern`, credential: 'fixture' }
+  const visible = { tools: [tool], resources: ['emp://inventory/guide'],
+    resourceTemplates: ['inventory://assets/{asset_id}'], prompts: ['expected_prompt'] }
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, visible }))
+  const report = JSON.parse(await command('./cli.mjs', flags, '', { ...options, status: 1 }))
+  assert.equal(report.stage, 'visibility')
+  assert.equal(report.error.code, 'DISCOVERY_MISMATCH')
+  assert.equal(report.checkedPages, 5)
+  assert.deepEqual(report.differences, {
+    tools: { missing: [], unexpected: ['other_tool'] },
+    resources: { missing: [], unexpected: [] },
+    resourceTemplates: { missing: [], unexpected: [] },
+    prompts: { missing: ['expected_prompt'], unexpected: ['inspection_report'] },
+  })
+  assert.deepEqual(methods, ['server/discover', 'tools/list', 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list'])
+
+  visible.tools = [tool, tool]
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, visible }))
+  const invalid = JSON.parse(await command('./cli.mjs', flags, '', { ...options, status: 1 }))
+  assert.equal(invalid.stage, 'configuration')
+  assert.equal(methods.length, 6)
+})
+
 async function savedProfile(t) {
   const tenants = JSON.parse(readFileSync(process.env.EMP_BOOTSTRAP_FILE, 'utf8'))
   const author = tenants.find(tenant => tenant.slug === 'acme').operators.find(operator => operator.role === 'AUTHOR')

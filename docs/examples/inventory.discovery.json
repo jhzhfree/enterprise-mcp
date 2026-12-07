@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "visible": {
+    "tools": ["server_disk_usage"],
+    "resources": ["emp://inventory/guide"],
+    "resourceTemplates": ["inventory://assets/{asset_id}"],
+    "prompts": ["inspection_report"]
+  }
+}

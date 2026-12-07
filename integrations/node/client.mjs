@@ -11,7 +11,7 @@ export class EnterpriseMcpClient {
 
   constructor(options) {
     this.#transport = createTransport(options)
-    this.#clientInfo = options.clientInfo ?? { name: 'enterprise-mcp-client', version: '0.2.0' }
+    this.#clientInfo = options.clientInfo ?? { name: 'enterprise-mcp-client', version: '0.3.0' }
   }
 
   get protocol() { return this.#transport.mode }

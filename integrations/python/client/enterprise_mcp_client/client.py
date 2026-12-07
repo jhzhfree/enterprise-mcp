@@ -22,7 +22,7 @@ _TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]+")
 _AUTHORIZATION = re.compile(r"(?:Bearer|DPoP) [A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 _REQUEST_ID = re.compile(r"[0-9a-fA-F-]{36}")
 _PROBLEM_CODE = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
-_CLIENT_INFO = {"name": "enterprise-mcp-python-client", "version": "0.1.0"}
+_CLIENT_INFO = {"name": "enterprise-mcp-python-client", "version": "0.2.0"}
 
 
 class McpError(RuntimeError):

@@ -185,6 +185,47 @@ class PublisherClientTest(unittest.TestCase):
         self.assertEqual(report["expectedTool"], {"name": TOOL, "visible": True})
         self.assertEqual(methods, ["server/discover", "tools/list", "tools/list"])
 
+    def test_discovery_expectation_rejects_incomplete_pagination_and_extra_resources(self):
+        methods = []
+        repeated = True
+
+        def reply(message, _):
+            method = message["method"]
+            methods.append(method)
+            if method == "tools/list":
+                if message["params"].get("cursor") == "page/2":
+                    page = {"tools": []}
+                    if repeated:
+                        page["nextCursor"] = "page/2"
+                else:
+                    page = {"tools": [{"name": TOOL}], "nextCursor": "page/2"}
+                return result(message, page)
+            pages = {"server/discover": {"supportedVersions": [MODERN]},
+                     "resources/list": {"resources": [{"uri": RESOURCE}]},
+                     "resources/templates/list": {"resourceTemplates": []}, "prompts/list": {"prompts": []}}
+            return result(message, pages[method])
+
+        with publisher(reply) as origin, tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "expectation.json"
+            visible = {"tools": [TOOL], "resources": [], "resourceTemplates": [], "prompts": []}
+            path.write_text(json.dumps({"schemaVersion": 1, "visible": visible}), encoding="utf-8")
+            flags = ("check", "--expect-discovery", str(path))
+            loop = cli(*flags, endpoint=origin + "/modern")
+            self.assertEqual(loop.returncode, 1, loop.stderr)
+            self.assertEqual(json.loads(loop.stdout)["error"]["code"], "RESPONSE")
+            self.assertEqual(methods, ["server/discover", "tools/list", "tools/list"])
+            repeated = False
+            methods.clear()
+            mismatch = cli(*flags, endpoint=origin + "/modern")
+        self.assertEqual(mismatch.returncode, 1, mismatch.stderr)
+        report = json.loads(mismatch.stdout)
+        self.assertEqual(report["stage"], "visibility")
+        self.assertEqual(report["error"]["code"], "DISCOVERY_MISMATCH")
+        self.assertEqual(report["differences"]["resources"], {"missing": [], "unexpected": [RESOURCE]})
+        self.assertEqual(report["checkedPages"], 5)
+        self.assertEqual(methods, ["server/discover", "tools/list", "tools/list", "resources/list",
+                                   "resources/templates/list", "prompts/list"])
+
 
 @unittest.skipUnless(os.environ.get("EMP_E2E_URL") and os.environ.get("EMP_CLIENT_TEST_STATE"),
                      "A running Publisher fixture is required")
@@ -225,6 +266,22 @@ class LivePublisherTest(unittest.TestCase):
                 output = cli("call", TOOL, token=self.token, endpoint=options["endpoint"], input_text=json.dumps(args))
                 self.assertEqual(output.returncode, 0, output.stderr)
                 self.assertEqual(json.loads(output.stdout)["structuredContent"]["usage_percent"], 68)
+
+    def test_discovery_expectation_matches_live_publisher(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "expectation.json"
+            visible = {"tools": [TOOL], "resources": [RESOURCE], "resourceTemplates": [], "prompts": []}
+            path.write_text(json.dumps({"schemaVersion": 1, "visible": visible}), encoding="utf-8")
+            for mode in ("legacy", "modern"):
+                with self.subTest(protocol=mode):
+                    output = cli("check", "--expect-discovery", str(path), token=self.token,
+                                 endpoint=self.origin + SERVICE_PATH + mode)
+                    self.assertEqual(output.returncode, 0, output.stdout + output.stderr)
+                    report = json.loads(output.stdout)
+                    self.assertTrue(report["ok"])
+                    self.assertEqual(report["checkedPages"], 4)
+                    self.assertTrue(all(diff == {"missing": [], "unexpected": []}
+                                        for diff in report["differences"].values()))
 
 
 if __name__ == "__main__":

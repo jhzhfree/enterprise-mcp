@@ -32,13 +32,12 @@
 
 #### Node.js / TypeScript
 
-Node.js 22.12+ 应用可下载 GitHub Release 随附的客户端安装包并离线安装。源码目录中的 `integrations/node/client.mjs` 支持直接导入。[获取正式版安装包](https://github.com/jhzhfree/enterprise-mcp/releases/tag/v1.3.0)
+Node.js 22.12+ 应用可从源码构建客户端安装包并离线安装。`integrations/node/client.mjs` 也支持直接导入。正式版 `v1.3.0` 随附客户端 0.2.0。[获取正式版安装包](https://github.com/jhzhfree/enterprise-mcp/releases/tag/v1.3.0)
 
 ```bash
-npm install --offline ./enterprise-mcp-publisher-client-0.2.0.tgz
+npm pack ./integrations/node
+npm install --offline ./enterprise-mcp-publisher-client-0.3.0.tgz
 ```
-
-从源码构建安装包时，在仓库根目录运行 `npm pack ./integrations/node`。
 
 ```typescript
 import { EnterpriseMcpClient } from '@enterprise-mcp-publisher/client'
@@ -67,7 +66,7 @@ do {
 
 ```bash
 python3 -m pip wheel --no-deps --wheel-dir dist ./integrations/python/client
-python3 -m pip install --no-index ./dist/enterprise_mcp_publisher_client-0.1.0-py3-none-any.whl
+python3 -m pip install --no-index ./dist/enterprise_mcp_publisher_client-0.2.0-py3-none-any.whl
 ```
 
 在服务的 **软件接入 → 内嵌 Python** 复制对应端点的代码。已有接入配置时，可直接读取配置并选择协议。
@@ -127,6 +126,19 @@ printf '%s' '{"asset_id":"SERVER-001"}' | emp-mcp-python call server_disk_usage 
 连接私有 CA 签发的 HTTPS 端点时，可为 Python CLI 传入 `--ca-file /etc/company/publisher-ca.pem`。
 
 HTTP 失败时可查看 `error.httpStatus`、服务返回的 `error.problemCode` 与请求 ID。遇到 401 先核对凭证、令牌受众和 DPoP 要求。403 时检查主体角色或 scope。404 时从管理控制台核对端点、服务启停和 Agent 的连接授权。连接成功但目标能力不可见时，检查服务的活动发布和该 Agent 的发现授权。
+
+### 在 CI 验收完整的发现结果
+
+在 **访问授权 → 授权预检** 核对期望的 Agent 后，点击 **下载发现验收清单**。清单以 JSON 记录四类可发现的能力标识。将它与 **软件接入** 导出的连接配置一起交给接入方。也可以按示例手写清单，四类列表都要填写，无可见能力的类别使用空数组。[发现验收清单示例](examples/inventory.discovery.json)
+
+Node.js 客户端 0.3.0 和 Python 客户端 0.2.0 都支持 `--expect-discovery`。示例将下载的文件分别保存为 `connection.json` 和 `discovery.json`，由 CI 的秘密存储注入 `EMP_AGENT_KEY`。
+
+```bash
+emp-mcp check --profile connection.json --expect-discovery discovery.json
+emp-mcp-python check --profile connection.json --expect-discovery discovery.json
+```
+
+两个命令都使用实际 Agent 凭证连接并分页读取工具、资源、资源模板和提示词。报告按类别在 `differences` 中列出 `missing` 和 `unexpected`，`checkedPages` 记录四类列表的总页数。存在差异时退出码为 1，`stage` 为 `visibility`，`error.code` 为 `DISCOVERY_MISMATCH`。仅核对单个工具时可使用原有的 `--expect-tool`。调用权限和资产范围可继续通过授权预检与受控联调验收。
 
 ### stdio 桌面宿主
 

@@ -1,5 +1,8 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { expect, test, type Page } from '@playwright/test'
 import { maintenanceExample } from '../src/example'
 
@@ -173,6 +176,13 @@ test('开发者配置、审核人批准、Agent 调用、审计与凭证撤销',
   expect(report).toMatchObject({ service: slug, subject: agent, asset: 'SERVER-001', releaseVersion: '1.0.0',
     connectionIssues: [], capabilities: expect.arrayContaining([{ kind: 'TOOL', key: 'server_disk_usage',
       title: expect.any(String), discovery: 'ALLOWED', invocation: 'ALLOWED' }]) })
+  const discoveryDownload = page.waitForEvent('download')
+  await readiness.getByRole('button', { name: '下载发现验收清单', exact: true }).click()
+  const discoveryFile = await discoveryDownload
+  expect(discoveryFile.suggestedFilename()).toBe('enterprise-mcp-discovery-' + slug + '-' + agent + '.json')
+  expect(JSON.parse(readFileSync(await discoveryFile.path(), 'utf8'))).toEqual({
+    schemaVersion: 1, visible: { tools: ['server_disk_usage'], resources: [], resourceTemplates: [], prompts: [] },
+  })
   await readiness.getByRole('button', { name: '关闭', exact: true }).click()
   await page.getByRole('button', { name: '软件接入', exact: true }).click()
   const profileDownload = page.waitForEvent('download')
@@ -185,6 +195,11 @@ test('开发者配置、审核人批准、Agent 调用、审计与凭证撤销',
   expect(profile).toMatchObject({ schemaVersion: 1, tenant: 'acme', service: slug,
     origin: new URL(page.url()).origin, authentication: { apiKeyEnabled: true, oauthIssuers: [] } })
   expect(profile.endpoints.map((entry: { path: string }) => entry.path)).toEqual([endpoint, endpoint.replace(/legacy$/, 'modern')])
+  const cli = fileURLToPath(new URL('../../integrations/node/cli.mjs', import.meta.url))
+  const { stdout } = await promisify(execFile)(process.execPath,
+    [cli, 'check', '--profile', await profileFile.path(), '--expect-discovery', await discoveryFile.path()],
+    { env: { ...process.env, EMP_MCP_ENDPOINT: undefined, EMP_AGENT_KEY: key }, timeout: 12000 })
+  expect(JSON.parse(stdout)).toMatchObject({ ok: true, stage: 'complete', protocol: 'legacy', checkedPages: 4 })
   await page.getByLabel('接入方式').selectOption('cli')
   await expect(page.locator('pre')).toContainText('--profile ' + profileFile.suggestedFilename())
   await page.getByLabel('接入方式').selectOption('embedded')

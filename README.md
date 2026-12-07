@@ -52,6 +52,8 @@ unset EMP_AGENT_KEY
 
 在 **访问授权 → 授权预检** 核对已保存的连接、发现、调用、资产和写入申请权限，并可下载本次结果。[授权预检说明](docs/integration.md#联调前核对-agent-权限)
 
+下载 **发现验收清单** 后，Node.js 和 Python CLI 可用 `check --expect-discovery` 核对实际 Agent 在运行面可见的工具、资源、资源模板和提示词。CI 可根据报告区分缺失与多出的能力。[发现验收说明](docs/integration.md#在-ci-验收完整的发现结果)
+
 在 **发布管理** 查看目标版本的契约风险、操作绑定状态和已授权 Agent 数量，并可下载发布影响报告。[版本影响说明](docs/integration.md#发布前核对版本影响)
 
 ## 自动验证

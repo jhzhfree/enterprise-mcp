@@ -9,6 +9,7 @@ import sys
 
 from . import EnterpriseMcpClient, McpError, resolve_connection_profile
 from .client import MAX_REQUEST_BYTES
+from .discovery import compare_discovery, discovery_pages, expected_discovery, read_local_json
 from .profile import VERSIONS, endpoint_url
 
 _LIST_COMMANDS = ("list-tools", "list-resources", "list-templates", "list-prompts")
@@ -19,14 +20,7 @@ def _connection(args):
     endpoint = os.environ.get("EMP_MCP_ENDPOINT")
     protocol = args.protocol
     if args.profile is not None:
-        try:
-            with args.profile.open("rb") as profile:
-                data = profile.read(MAX_REQUEST_BYTES + 1)
-            if len(data) > MAX_REQUEST_BYTES:
-                raise ValueError
-            document = json.loads(data.decode("utf-8"))
-        except (OSError, ValueError, RecursionError):
-            raise ValueError("Read a valid JSON connection profile of at most 256 KiB.") from None
+        document = read_local_json(args.profile, "connection profile")
         options = resolve_connection_profile(document, protocol=protocol or "legacy", origin=args.origin)
         if endpoint is not None and endpoint_url(endpoint) != options["endpoint"]:
             raise ValueError("EMP_MCP_ENDPOINT differs from the selected connection profile endpoint.")
@@ -50,35 +44,36 @@ def _diagnostic(error):
 def _check(args):
     report = {"ok": False, "stage": "configuration"}
     try:
+        if args.expect_tool is not None and args.expect_discovery is not None:
+            raise ValueError("Choose either --expect-tool or --expect-discovery.")
         if args.expect_tool is not None and not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", args.expect_tool):
             raise ValueError("Set a valid MCP tool name for --expect-tool.")
+        expectation = None
+        if args.expect_discovery is not None:
+            expectation = expected_discovery(read_local_json(args.expect_discovery, "discovery expectation"))
         client = _connection(args)
         report.update(protocol=client.protocol, stage="connection")
         report["discovery"] = client.connect()
         report["stage"] = "discovery"
-        seen = set()
-        cursor = None
-        while True:
-            page = client.list_tools(cursor=cursor)
-            tools, next_cursor = page.get("tools"), page.get("nextCursor")
-            if not isinstance(tools, list) or (next_cursor is not None and not isinstance(next_cursor, str)):
-                raise McpError("The server returned an invalid tool page.", "RESPONSE")
-            if cursor is None:
-                report.update(tools=page, checkedPages=0)
-            report["checkedPages"] += 1
-            visible = any(isinstance(tool, dict) and tool.get("name") == args.expect_tool for tool in tools)
-            if args.expect_tool is None or visible or not next_cursor:
-                break
-            if next_cursor in seen:
-                raise McpError("The server repeated a tool cursor.", "RESPONSE")
-            seen.add(next_cursor)
-            cursor = next_cursor
-        if args.expect_tool is not None:
-            report["expectedTool"] = {"name": args.expect_tool, "visible": visible}
-        if args.expect_tool is not None and not visible:
-            report.update(stage="tool", error={"code": "TOOL_NOT_VISIBLE",
-                                               "message": "The selected Agent cannot discover the expected tool."})
+        if expectation is not None:
+            matches, differences, checked_pages = compare_discovery(client, expectation)
+            report.update(differences=differences, checkedPages=checked_pages)
+            if not matches:
+                report.update(stage="visibility", error={"code": "DISCOVERY_MISMATCH",
+                                                          "message": "Discovered capability keys differ from the expectation."})
         else:
+            for number, page in enumerate(discovery_pages(client.list_tools, "tools"), 1):
+                report.setdefault("tools", page)
+                report["checkedPages"] = number
+                visible = any(isinstance(tool, dict) and tool.get("name") == args.expect_tool for tool in page["tools"])
+                if args.expect_tool is None or visible:
+                    break
+            if args.expect_tool is not None:
+                report["expectedTool"] = {"name": args.expect_tool, "visible": visible}
+                if not visible:
+                    report.update(stage="tool", error={"code": "TOOL_NOT_VISIBLE",
+                                                       "message": "The selected Agent cannot discover the expected tool."})
+        if "error" not in report:
             report.update(ok=True, stage="complete")
     except (McpError, ValueError) as error:
         report["error"] = _diagnostic(error)
@@ -115,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ca-file", type=Path, help="PEM CA file to add to the system trust store for this connection.")
     parser.add_argument("--timeout", type=float, default=8, help="Socket timeout in seconds (default: 8).")
     parser.add_argument("--expect-tool", help="Expected tool name for the check command.")
+    parser.add_argument("--expect-discovery", type=Path, help="JSON expectation for all capability lists in check.")
     args = parser.parse_intermixed_args(argv)
     if args.command is None:
         parser.print_help()
@@ -125,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
         return _check(args)
     if args.expect_tool is not None:
         parser.error("Use --expect-tool only with check.")
+    if args.expect_discovery is not None:
+        parser.error("Use --expect-discovery only with check.")
     if args.command in _TARGET_COMMANDS and not args.value:
         parser.error(f"Supply the target for {args.command}.")
     try:

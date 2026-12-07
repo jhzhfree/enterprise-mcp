@@ -55,6 +55,18 @@ function download() {
   if (result.value) downloadJson(`enterprise-mcp-access-${props.service}-${props.subject}.json`, result.value)
 }
 
+function downloadDiscovery() {
+  const report = result.value
+  if (!report || report.connectionIssues.length) return
+  const fields = { TOOL: 'tools', RESOURCE: 'resources', TEMPLATE: 'resourceTemplates', PROMPT: 'prompts' } as const
+  const visible = { tools: [] as string[], resources: [] as string[], resourceTemplates: [] as string[], prompts: [] as string[] }
+  for (const capability of report.capabilities) {
+    if (capability.discovery === 'ALLOWED') visible[fields[capability.kind]].push(capability.key)
+  }
+  for (const keys of Object.values(visible)) keys.sort()
+  downloadJson(`enterprise-mcp-discovery-${props.service}-${props.subject}.json`, { schemaVersion: 1, visible })
+}
+
 onMounted(check)
 </script>
 
@@ -90,7 +102,12 @@ onMounted(check)
           </table>
         </div>
         <p v-else class="muted">当前没有活动能力可供检查。</p>
-        <div class="form-actions"><button type="button" class="secondary" @click="download"><Download :size="16" /> 下载预检报告</button></div>
+        <div class="form-actions">
+          <button type="button" class="secondary" @click="download"><Download :size="16" /> 下载预检报告</button>
+          <button v-if="!result.connectionIssues.length" type="button" class="secondary" @click="downloadDiscovery">
+            <Download :size="16" /> 下载发现验收清单
+          </button>
+        </div>
       </template>
     </div>
   </Modal>
