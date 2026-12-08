@@ -619,6 +619,55 @@ class PublisherFlowTest {
     }
 
     @Test
+    void revalidatesTheActiveReleaseWithoutReplacingADraft() throws Exception {
+        String service = slug("revalidate");
+        String route = MANAGE + service;
+        String revalidate = route + "/releases/revalidate";
+        setupDraft(author, service, "", List.of(tool(TOOL)));
+        JsonNode active = publish(author, reviewer, service, "1.0.0", 1, 0);
+        String sourceId = active.path("id").asText();
+        save(author, service, 1, "", List.of(tool("draft_only")), 200);
+        JsonNode draft = data(author, "GET", route, null, 200).path("draft");
+        JsonNode draftReport = data(author, "POST", route + "/tests", Map.of("expectedDraftVersion", 2), 201);
+        var form = Map.of("sourceReleaseId", sourceId, "expectedEpoch", 1, "version", "1.0.1", "summary", "Recheck the connector");
+        request(port, reviewer, "POST", API + revalidate, form, 403);
+        request(port, novaAuthor, "POST", API + revalidate, form, 404);
+        ObjectNode stale = mapper.valueToTree(form);
+        request(port, author, "POST", API + revalidate, stale.put("expectedEpoch", 0), 409);
+        request(port, author, "POST", API + revalidate, stale.put("expectedEpoch", 1)
+                .put("sourceReleaseId", UUID.randomUUID().toString()), 409);
+
+        int visits = demo.requestCount();
+        JsonNode result = data(author, "POST", revalidate, form, 201);
+        JsonNode report = result.path("report");
+        JsonNode candidate = result.path("candidate");
+        assertThat(report.path("passed").asBoolean()).isTrue();
+        assertThat(report.path("draftVersion").isNull()).isTrue();
+        assertThat(report.path("sourceReleaseId").textValue()).isEqualTo(sourceId);
+        assertThat(report.path("sourceReleaseVersion").textValue()).isEqualTo("1.0.0");
+        assertThat(candidate.path("reportId")).isEqualTo(report.path("id"));
+        assertThat(candidate.path("state").textValue()).isEqualTo("CANDIDATE");
+        assertThat(data(reviewer, "GET", route + "/tests/" + report.path("id").textValue(), null, 200)).isEqualTo(report);
+        assertThat(data(author, "GET", route + "/tests/latest", null, 200)).isEqualTo(draftReport);
+        assertThat(data(author, "GET", releasePath(service, candidate), null, 200).path("manifest"))
+                .isEqualTo(data(author, "GET", releasePath(service, active), null, 200).path("manifest"));
+        assertThat(data(author, "GET", route, null, 200).path("activeReleaseId").textValue()).isEqualTo(sourceId);
+        request(port, author, "POST", API + revalidate, form, 409);
+        request(port, author, "POST", API + route + "/releases", freezeForm("1.0.2", 2, 1, report), 409);
+        request(port, author, "POST", API + releasePath(service, candidate) + "/activate", activation(candidate, 1), 409);
+        assertThat(data(auditor, "GET", "/audit?service=" + service, null, 200).path("items"))
+                .filteredOn(row -> "RELEASE_REVALIDATE".equals(row.path("action").asText())).hasSize(1);
+        assertThat(demo.requestCount()).isEqualTo(visits);
+
+        review(reviewer, service, candidate);
+        data(author, "POST", releasePath(service, candidate) + "/activate", activation(candidate, 1), 200);
+        JsonNode after = data(author, "GET", route, null, 200);
+        assertThat(after.path("activeReleaseId")).isEqualTo(candidate.path("id"));
+        assertThat(after.path("draftVersion").intValue()).isEqualTo(2);
+        assertThat(after.path("draft")).isEqualTo(draft);
+    }
+
+    @Test
     void oldAndFailedFixtureReportsCannotFreezeANewDraft() throws Exception {
         String service = slug("fixture");
         setupDraft(author, service, "guide", sampleCapabilities(false));

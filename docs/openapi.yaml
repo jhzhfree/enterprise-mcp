@@ -573,6 +573,48 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/Freeze'
+  /services/{slug}/releases/revalidate:
+    post:
+      summary: 使用当前连接器目录复验活动版本
+      description: 配置开发者可复验活动快照。通过时创建待审核候选，独立审核后可以激活。复验期间保留草稿和活动版本。
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Revalidate'
+      responses:
+        '201':
+          description: 模拟测试通过并创建待审核候选
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevalidationResponse'
+        '200':
+          description: 模拟测试失败，已保存报告，candidate 为 null
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevalidationResponse'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /services/{slug}/releases/{id}:
     get:
       summary: 读取冻结清单和审核记录
@@ -2063,9 +2105,17 @@ components:
           type: string
           format: uuid
         draftVersion:
-          type: integer
+          type: [integer, 'null']
           minimum: 0
           format: int64
+          description: 草稿测试使用草稿序号，活动版本复验使用 null。
+        sourceReleaseId:
+          type: string
+          format: uuid
+          description: 活动版本复验使用的来源快照 ID。
+        sourceReleaseVersion:
+          type: string
+          description: 活动版本复验使用的来源版本号。
         manifestHash:
           type: string
           pattern: ^[0-9a-f]{64}$
@@ -2130,6 +2180,41 @@ components:
       - expectedEpoch
       - reportId
       - summary
+    Revalidate:
+      type: object
+      required: [sourceReleaseId, expectedEpoch, version, summary]
+      properties:
+        sourceReleaseId:
+          type: string
+          format: uuid
+        expectedEpoch:
+          type: integer
+          minimum: 0
+          format: int64
+        version:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,7})(\.(0|[1-9][0-9]{0,7})){2}$
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 400
+    RevalidationResponse:
+      type: object
+      required: [data, requestId]
+      properties:
+        data:
+          type: object
+          required: [report, candidate]
+          properties:
+            report:
+              $ref: '#/components/schemas/TestReport'
+            candidate:
+              oneOf:
+              - $ref: '#/components/schemas/Release'
+              - type: 'null'
+        requestId:
+          type: string
+          format: uuid
     Review:
       type: object
       properties:

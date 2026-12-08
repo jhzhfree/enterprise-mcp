@@ -338,6 +338,43 @@ test('从连接器预检报告定位受影响的活动发布并打开服务', as
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
 })
 
+test('开发者复验活动版本并由审核人查看模拟测试来源', async ({ page, request }) => {
+  const suffix = randomUUID().slice(0, 8)
+  const slug = 'ui-revalidate-' + suffix
+  const title = '复验巡检 ' + suffix
+  const route = '/services/' + slug
+  const admin = adminRequests(request)
+  const draft = { name: title, capabilities: inventoryExample().filter(item => item.kind === 'TOOL') }
+  await admin('AUTHOR', 'POST', '/services', { slug, name: title }, 201)
+  await admin('AUTHOR', 'PUT', route + '/draft', { expectedDraftVersion: 0, draft }, 200)
+  const fixture = await admin('AUTHOR', 'POST', route + '/tests', { expectedDraftVersion: 1 }, 201)
+  const release = await admin('AUTHOR', 'POST', route + '/releases', { version: '1.0.0',
+    expectedDraftVersion: 1, expectedEpoch: 0, reportId: fixture.id, summary: '初始巡检版本' }, 201)
+  const active = route + '/releases/' + release.id
+  await admin('REVIEWER', 'POST', active + '/review', { manifestHash: release.manifestHash, approve: true, note: '确认配置' }, 200)
+  await admin('AUTHOR', 'POST', active + '/activate', { manifestHash: release.manifestHash, expectedEpoch: 0 }, 200)
+
+  await page.goto('/')
+  await login(page, 'AUTHOR')
+  await page.getByRole('button', { name: '打开 ' + title }).click()
+  await page.getByRole('button', { name: '发布管理', exact: true }).click()
+  await page.getByRole('button', { name: '复验活动版本', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('来源活动版本 1.0.0')).toBeVisible()
+  await dialog.getByLabel('版本号').fill('1.0.1')
+  await dialog.getByLabel('变更摘要').fill('按当前部署的连接器目录复验')
+  await dialog.getByRole('button', { name: '创建复验候选', exact: true }).click()
+  const candidate = page.getByRole('row').filter({ has: page.getByText('1.0.1', { exact: true }) })
+  await expect(candidate.getByText('待审核', { exact: true })).toBeVisible()
+
+  await switchOperator(page, 'REVIEWER')
+  await page.getByRole('button', { name: '打开 ' + title }).click()
+  await page.getByRole('button', { name: '发布管理', exact: true }).click()
+  await candidate.getByRole('button', { name: '审核', exact: true }).click()
+  await expect(dialog.getByText('1 项模拟测试 · 通过')).toBeVisible()
+  await expect(dialog.getByText('来源活动版本 1.0.0')).toBeVisible()
+})
+
 test('审核人从跨服务审批批准工单，Agent 以同一请求标识完成写入', async ({ page, request }) => {
   const suffix = randomUUID().slice(0, 8)
   const slug = 'ui-maintenance-' + suffix

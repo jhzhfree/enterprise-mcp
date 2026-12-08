@@ -194,6 +194,57 @@ def check_adapter_impact(client, work):
     print("Verified a real offline connector report against the active adapter release.", flush=True)
 
 
+def revalidate_adapter(client, work, fixture_failure):
+    operators = keys(work)
+    author = operators["AUTHOR"]
+    route = f"/services/{ADAPTER_SERVICE}"
+    before = client.admin(author, "GET", route)
+    baseline_id = before["activeReleaseId"]
+    baseline = client.admin(author, "GET", route + "/releases/" + baseline_id)["manifest"]
+    draft_report = client.admin(author, "GET", route + "/tests/latest")
+    agent = json.loads((work / ADAPTER_STATE).read_text())["agent"]
+    tools = client.rpc(agent, "tools/list", service=ADAPTER_SERVICE, modern=True)["tools"]
+    if {tool["name"] for tool in tools} != {"adapter_disk_query"}:
+        raise RuntimeError("The connector change did not invalidate the original path binding")
+
+    result = client.admin(author, "POST", route + "/releases/revalidate", {
+        "sourceReleaseId": baseline_id, "expectedEpoch": before["activationEpoch"],
+        "version": "1.0.1", "summary": "Revalidate the adapter after deploying its updated catalog",
+    }, 200 if fixture_failure else 201)
+    report, candidate = result["report"], result["candidate"]
+    if (report["draftVersion"] is not None or report["sourceReleaseId"] != baseline_id
+            or report["sourceReleaseVersion"] != "1.0.0" or report["passed"] != (not fixture_failure)
+            or client.admin(author, "GET", route + "/tests/" + report["id"]) != report):
+        raise RuntimeError("The stored revalidation report differs from the active source and fixture outcome")
+    if (client.admin(author, "GET", route) != before
+            or client.admin(author, "GET", route + "/tests/latest") != draft_report):
+        raise RuntimeError("Revalidation changed the active version or draft evidence")
+
+    if fixture_failure:
+        failures = [(case["key"], case["code"]) for case in report["cases"] if not case["passed"]]
+        if candidate is not None or failures != [("adapter_disk_path", "INVALID_UPSTREAM_RESULT")]:
+            raise RuntimeError("The invalid connector fixture did not prevent candidate creation")
+        print("Verified that a failing adapter fixture saved its report without creating a candidate.", flush=True)
+        return
+
+    if candidate["state"] != "CANDIDATE" or candidate["reportId"] != report["id"]:
+        raise RuntimeError("The revalidated release did not enter review with its fixture evidence")
+    release_path = route + "/releases/" + candidate["id"]
+    manifest = client.admin(author, "GET", release_path)["manifest"]
+    previous, current = baseline["operationFingerprints"], manifest["operationFingerprints"]
+    if (manifest["draft"] != baseline["draft"] or previous["inventory_disk_read"] == current["inventory_disk_read"]
+            or previous["inventory_disk_lookup"] != current["inventory_disk_lookup"]):
+        raise RuntimeError("The revalidated manifest did not preserve the source with the new path binding")
+    client.admin(operators["REVIEWER"], "POST", release_path + "/review", {
+        "manifestHash": candidate["manifestHash"], "approve": True, "note": "Checked the updated connector binding",
+    })
+    client.admin(author, "POST", release_path + "/activate", {
+        "manifestHash": candidate["manifestHash"], "expectedEpoch": before["activationEpoch"],
+    })
+    check_adapter(client, work)
+    print("Verified revalidation, independent review and reactivation after a connector catalog change.", flush=True)
+
+
 def check_onboarding(client, author, release_id):
     service = f"/services/{SERVICE}"
     profile = client.admin(author, "GET", service + "/connection-profile")
@@ -299,13 +350,15 @@ def load_test(urls, context, key, seconds, rate):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=["seed", "check", "adapter-seed", "adapter-check", "adapter-impact", "outage", "load"])
+    parser.add_argument("stage", choices=["seed", "check", "adapter-seed", "adapter-check", "adapter-impact",
+                                         "adapter-revalidate", "outage", "load"])
     parser.add_argument("url")
     parser.add_argument("working_directory", type=Path)
     parser.add_argument("--ca")
     parser.add_argument("--second")
     parser.add_argument("--modern", action="store_true")
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--fixture-failure", action="store_true")
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--rate", type=int, default=100)
     options = parser.parse_args()
@@ -323,6 +376,8 @@ def main():
         check_adapter(client, work)
     elif options.stage == "adapter-impact":
         check_adapter_impact(client, work)
+    elif options.stage == "adapter-revalidate":
+        revalidate_adapter(client, work, options.fixture_failure)
     elif options.stage == "outage":
         state = json.loads((work / STATE_FILE).read_text())
         client.send("GET", "/livez")

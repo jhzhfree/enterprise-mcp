@@ -1,5 +1,6 @@
 package io.enterprisemcp.domain;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
@@ -93,13 +94,16 @@ public final class Models {
     }
 
     public record TestCase(Kind kind, String key, boolean passed, String code) {}
-    public record TestReport(String id, long draftVersion, String manifestHash, List<TestCase> cases, boolean passed,
-                             Instant createdAt) {}
+    public record TestReport(String id, Long draftVersion, String manifestHash, List<TestCase> cases, boolean passed,
+                             Instant createdAt,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) String sourceReleaseId,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) String sourceReleaseVersion) {}
 
     public record Release(String id, String version, String manifestHash, long baseEpoch, String reportId,
                           String author, String summary, ReviewState state, String reviewer, String reviewNote,
                           Instant createdAt, boolean activatedBefore) {}
     public record FrozenRelease(Release release, Manifest manifest) {}
+    public record Revalidation(TestReport report, Release candidate) {}
 
     public record CapabilityRef(Kind kind, String key) {}
     public record Scope(Kind kind, String key, boolean discover, boolean use, Set<String> allowedAssets, Boolean submitWrite) {

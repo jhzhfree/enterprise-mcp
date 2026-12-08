@@ -77,13 +77,9 @@ public class PublisherAdmin {
         var service = store.lockService(tenant, slug);
         expect(expectedVersion, service.draftVersion(), "Draft");
         Manifest manifest = contracts.freeze(tenant, service.draft());
-        Checks.demand(!manifest.draft().capabilities().isEmpty(), "Add a capability before running fixture tests.");
-        List<TestCase> cases = contracts.verifyFixture(tenant, manifest.draft());
-        TestReport report = new TestReport(id(), service.draftVersion(), json.hash(manifest), cases,
-                cases.stream().allMatch(TestCase::passed), Instant.now());
-        store.insertReport(tenant, slug, report);
+        TestReport report = verifyManifest(tenant, slug, manifest, service.draftVersion(), null);
         log(request, slug, null, "DRAFT_TEST", report.id(), report.passed() ? "OK" : "FAILED");
-        return store.report(tenant, slug, report.id());
+        return report;
     }
 
     @Transactional
@@ -100,13 +96,50 @@ public class PublisherAdmin {
         Manifest manifest = contracts.freeze(tenant, service.draft());
         String hash = json.hash(manifest);
         TestReport report = store.report(tenant, slug, reportId);
-        if (!report.passed() || report.draftVersion() != service.draftVersion() || !hash.equals(report.manifestHash())) {
+        if (!report.passed() || !Objects.equals(report.draftVersion(), service.draftVersion()) || !hash.equals(report.manifestHash())) {
             throw Problem.conflict("The current draft needs a matching passed fixture report.");
         }
-        Release release = new Release(id(), version, hash, service.activationEpoch(), reportId, request.actor().subject(),
+        return freezeCandidate(request, slug, version, service.activationEpoch(), summary, manifest, report);
+    }
+
+    @Transactional
+    public Revalidation revalidate(RequestContext request, String slug, String sourceReleaseId, Long epoch,
+                                   String version, String summary) {
+        request.actor().require(Role.AUTHOR);
+        Checks.demand(Checks.uuid(sourceReleaseId), "An active release ID is required.");
+        Checks.demand(Checks.version(version), "Use a major.minor.patch release version.");
+        Checks.text(summary, 400, "Change summary");
+        String tenant = request.actor().tenant();
+        var service = store.lockService(tenant, slug);
+        expect(epoch, service.activationEpoch(), "Activation");
+        if (!sourceReleaseId.equals(service.activeReleaseId())) {
+            throw Problem.conflict("The selected release is no longer active.");
+        }
+        FrozenRelease source = store.frozen(tenant, slug, sourceReleaseId);
+        Manifest manifest = contracts.freeze(tenant, source.manifest().draft());
+        TestReport report = verifyManifest(tenant, slug, manifest, null, sourceReleaseId);
+        log(request, slug, sourceReleaseId, "RELEASE_REVALIDATE", report.id(), report.passed() ? "OK" : "FAILED");
+        Release candidate = report.passed()
+                ? freezeCandidate(request, slug, version, service.activationEpoch(), summary, manifest, report) : null;
+        return new Revalidation(report, candidate);
+    }
+
+    private TestReport verifyManifest(String tenant, String slug, Manifest manifest, Long draftVersion, String sourceReleaseId) {
+        Checks.demand(!manifest.draft().capabilities().isEmpty(), "Add a capability before running fixture tests.");
+        List<TestCase> cases = contracts.verifyFixture(tenant, manifest.draft());
+        TestReport report = new TestReport(id(), draftVersion, json.hash(manifest), cases,
+                cases.stream().allMatch(TestCase::passed), Instant.now(), sourceReleaseId, null);
+        store.insertReport(tenant, slug, report);
+        return store.report(tenant, slug, report.id());
+    }
+
+    private Release freezeCandidate(RequestContext request, String slug, String version, long epoch,
+                                    String summary, Manifest manifest, TestReport report) {
+        String tenant = request.actor().tenant();
+        Release release = new Release(id(), version, report.manifestHash(), epoch, report.id(), request.actor().subject(),
                 summary, ReviewState.CANDIDATE, null, null, Instant.now(), false);
         store.insertRelease(tenant, slug, release, manifest);
-        log(request, slug, release.id(), "RELEASE_FREEZE", hash, "OK");
+        log(request, slug, release.id(), "RELEASE_FREEZE", release.manifestHash(), "OK");
         return store.frozen(tenant, slug, release.id()).release();
     }
 

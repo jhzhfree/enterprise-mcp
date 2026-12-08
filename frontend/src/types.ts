@@ -79,11 +79,13 @@ export interface TestCase {
 
 export interface TestReport {
   id: string
-  draftVersion: number
+  draftVersion: number | null
   manifestHash: string
   cases: TestCase[]
   passed: boolean
   createdAt: string
+  sourceReleaseId?: string
+  sourceReleaseVersion?: string
 }
 
 export interface Release {
@@ -104,6 +106,11 @@ export interface Release {
 export interface FrozenRelease {
   release: Release
   manifest: { draft: Draft; operationFingerprints: Record<string, string> }
+}
+
+export interface Revalidation {
+  report: TestReport
+  candidate: Release | null
 }
 
 export type ImpactSeverity = 'BREAKING' | 'REVIEW' | 'COMPATIBLE'

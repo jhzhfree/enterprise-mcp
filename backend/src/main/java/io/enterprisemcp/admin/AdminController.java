@@ -16,6 +16,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.function.Function;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -48,6 +49,7 @@ public class AdminController {
     record SaveDraft(Long expectedDraftVersion, Draft draft) {}
     record TestDraft(Long expectedDraftVersion) {}
     record Freeze(String version, Long expectedDraftVersion, Long expectedEpoch, String reportId, String summary) {}
+    record Revalidate(String sourceReleaseId, Long expectedEpoch, String version, String summary) {}
     record Review(String manifestHash, Boolean approve, String note) {}
     record Activate(String manifestHash, Long expectedEpoch) {}
     record Rollback(String releaseId, Long expectedEpoch, String reason) {}
@@ -157,6 +159,14 @@ public class AdminController {
     Envelope freeze(HttpServletRequest request, @PathVariable String slug, @RequestBody Freeze form) {
         return answer(request, admin.candidate(context(request), slug, form.version(), form.expectedDraftVersion(),
                 form.expectedEpoch(), form.reportId(), form.summary()));
+    }
+
+    @PostMapping("/services/{slug}/releases/revalidate")
+    ResponseEntity<Envelope> revalidate(HttpServletRequest request, @PathVariable String slug, @RequestBody Revalidate form) {
+        Revalidation result = admin.revalidate(context(request), slug, form.sourceReleaseId(), form.expectedEpoch(),
+                form.version(), form.summary());
+        return ResponseEntity.status(result.candidate() == null ? HttpStatus.OK : HttpStatus.CREATED)
+                .body(answer(request, result));
     }
 
     @PostMapping("/services/{slug}/releases/{id}/review")

@@ -29,6 +29,10 @@ public class PublisherStore {
                  WHERE (a.tenant, a.service, a.release_id) = (r.tenant, r.service, r.id)) activated_before
             FROM emp_release r
             """;
+    private static final String REPORTS = """
+            SELECT t.*, r.version AS source_version FROM emp_test_report t LEFT JOIN emp_release r
+              ON (t.tenant,t.service,t.source_release_id)=(r.tenant,r.service,r.id)
+            """;
 
     private final JdbcTemplate jdbc;
     private final JsonSupport json;
@@ -196,28 +200,28 @@ public class PublisherStore {
 
     public void insertReport(String tenant, String slug, TestReport report) {
         jdbc.update("""
-                INSERT INTO emp_test_report(tenant,service,id,draft_version,manifest_hash,cases,passed)
-                VALUES(?,?,?,?,?,?,?)
+                INSERT INTO emp_test_report(tenant,service,id,draft_version,manifest_hash,cases,passed,source_release_id)
+                VALUES(?,?,?,?,?,?,?,?)
                 """, tenant, slug, report.id(), report.draftVersion(), report.manifestHash(),
-                json.write(report.cases()), report.passed());
+                json.write(report.cases()), report.passed(), report.sourceReleaseId());
     }
 
     public TestReport report(String tenant, String slug, String id) {
-        return require(jdbc.query("""
-                SELECT * FROM emp_test_report WHERE tenant=? AND service=? AND id=?
-                """, this::mapReport, tenant, slug, id));
+        return require(jdbc.query(REPORTS + " WHERE t.tenant=? AND t.service=? AND t.id=?",
+                this::mapReport, tenant, slug, id));
     }
 
     public TestReport latestReport(String tenant, String slug, long draftVersion) {
-        return first(jdbc.query("""
-                SELECT * FROM emp_test_report WHERE tenant=? AND service=? AND draft_version=?
-                ORDER BY created_at DESC, id DESC LIMIT 1
+        return first(jdbc.query(REPORTS + """
+                WHERE t.tenant=? AND t.service=? AND t.draft_version=?
+                ORDER BY t.created_at DESC, t.id DESC LIMIT 1
                 """, this::mapReport, tenant, slug, draftVersion));
     }
 
     private TestReport mapReport(ResultSet rs, int row) throws SQLException {
-        return new TestReport(rs.getString("id"), rs.getLong("draft_version"), rs.getString("manifest_hash"),
-                json.stored(rs.getString("cases"), new TypeReference<>() {}), rs.getBoolean("passed"), time(rs, "created_at"));
+        return new TestReport(rs.getString("id"), rs.getObject("draft_version", Long.class), rs.getString("manifest_hash"),
+                json.stored(rs.getString("cases"), new TypeReference<>() {}), rs.getBoolean("passed"), time(rs, "created_at"),
+                rs.getString("source_release_id"), rs.getString("source_version"));
     }
 
     public void insertRelease(String tenant, String service, Release release, Manifest manifest) {

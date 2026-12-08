@@ -51,6 +51,8 @@ docker compose --env-file publisher.env -f deploy/compose.yaml run --rm --no-dep
 
 部署自动化可使用管理身份将同一份报告 POST 到 `/api/admin/v1/operations/impact`。按 `nextCursor` 续查直至返回 `null`。即使当前页无受影响的服务，也可能还有后续页。每页按请求当时的活动发布核对，结果记录受影响服务的激活序号。[管理 API 契约](openapi.yaml)
 
+目标连接器目录加载后，配置开发者可在服务的 **发布管理 → 复验活动版本** 输入新版本号和变更摘要。Publisher 对活动快照重新绑定操作并运行模拟测试，同时保留当前草稿。通过后进入独立审核和激活流程。模拟测试失败时可查看具体能力和错误码。涉及能力输入输出或资产绑定变化时，在草稿中调整能力配置后发布。[接入验收](integration.md#发布前核对版本影响)
+
 ## 企业身份提供方
 
 `EMP_OAUTH_CONFIG_FILE` 指向仅由部署者维护的 JSON 目录。每个发行方绑定一个租户；令牌必须来自允许的 `clientIds`。
@@ -85,6 +87,7 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 - 上线前在副本数据库验证 Flyway。应用运行期间始终连接主库进行权限和状态判断。按滚动计划升级全部应用实例，先构建备份并留出回退窗口。允许关闭自动 Flyway 后由部署流程预先迁移。
 - V1.2.0 的 Flyway V5 为审计表构建请求 ID 和时间索引。升级演练应按实际审计数据量记录索引构建时间和磁盘占用。
 - V1.3.0 的 Flyway V6 为跨服务审批队列创建租户、状态和序号索引。升级前可以用 `EMP_UPGRADE_REF=v1.2.0 ./scripts/verify-release` 演练上一正式版的升级和恢复。
+- Flyway V7 可为测试报告记录来源版本。它保留原有的草稿报告和发布证据。可用 `EMP_UPGRADE_REF=v1.3.0 ./scripts/verify-release` 演练从 V6 迁移、备份恢复及连接器变更后的复验。
 - 对 MySQL 使用一致性备份，例如由 DBA 使用受控连接执行带 `--single-transaction --no-tablespaces --set-gtid-purged=OFF` 的逻辑导出，附带恢复策略和备份校验。恢复到专用数据库后核对权限、活动版本、审核及审计记录。
 - 灾备恢复先保持写入开关关闭。保留与数据对应的 workflow 加密密钥、Key pepper、连接器配置及可信根。结合外部系统记录复核审批、已经认领的请求及备份时点后的业务副作用，再按运营流程恢复写入。
 - 业务 HTTP 与指标端区分。监控请求成功数、数据源连接池、readiness、`emp_mcp_actions_seconds` 与下游失败码。指标标签只使用系统动作和结果码。审计与写入台账需按组织政策备份、限制访问与归档。

@@ -254,6 +254,10 @@ next(entry for entry in candidate if entry["key"] == "inventory_disk_read")["tim
 file = work / "candidate.connectors.json"
 file.write_text(json.dumps(candidate))
 file.chmod(0o444)
+next(entry for entry in candidate if entry["key"] == "inventory_disk_read")["fixture"]["disk"]["usedPercent"] = "invalid"
+file = work / "invalid-fixture.connectors.json"
+file.write_text(json.dumps(candidate))
+file.chmod(0o444)
 PYTHON
 check_connectors "$emp_run/candidate.connectors.json" "$emp_run/candidate-connectors-report.json"
 emp_port="$(free_port)"
@@ -315,9 +319,24 @@ wait_mysql "$emp_name-restored"
 docker exec -i "$emp_name-restored" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --user=root "$MYSQL_DATABASE"' <"$emp_run/backup.sql"
 emp_restore_port="$(free_port)"
 emp_restore="https://localhost:$emp_restore_port"
-EMP_PUBLIC_ORIGIN="$emp_restore" compose_up "$emp_name-restore" "$emp_restore_port" "jdbc:mysql://restored-database:3306/emp?$emp_db_query"
+emp_restore_db_url="jdbc:mysql://restored-database:3306/emp?$emp_db_query"
+EMP_PUBLIC_ORIGIN="$emp_restore" compose_up "$emp_name-restore" "$emp_restore_port" "$emp_restore_db_url"
 wait_http "$emp_restore/readyz" 200
 python3 scripts/release-smoke.py check "$emp_restore" "$emp_run" --ca "$emp_ca" --modern
 python3 scripts/release-smoke.py adapter-check "$emp_restore" "$emp_run" --ca "$emp_ca"
 python3 scripts/release-smoke.py adapter-impact "$emp_restore" "$emp_run" --ca "$emp_ca"
 printf 'Verified MySQL outage recovery and logical backup restoration into a separate database.\n'
+
+emp_stage='preserve failed release revalidation evidence'
+install -m 0444 "$emp_run/invalid-fixture.connectors.json" "$emp_run/app-tls/invalid-fixture.connectors.json"
+EMP_PUBLIC_ORIGIN="$emp_restore" EMP_CONNECTORS_FILE=/run/emp/invalid-fixture.connectors.json \
+    compose_up "$emp_name-restore" "$emp_restore_port" "$emp_restore_db_url"
+wait_http "$emp_restore/readyz" 200
+python3 scripts/release-smoke.py adapter-revalidate "$emp_restore" "$emp_run" --ca "$emp_ca" --fixture-failure
+
+emp_stage='revalidate an active release after connector rollout'
+install -m 0444 "$emp_run/candidate.connectors.json" "$emp_run/app-tls/candidate.connectors.json"
+EMP_PUBLIC_ORIGIN="$emp_restore" EMP_CONNECTORS_FILE=/run/emp/candidate.connectors.json \
+    compose_up "$emp_name-restore" "$emp_restore_port" "$emp_restore_db_url"
+wait_http "$emp_restore/readyz" 200
+python3 scripts/release-smoke.py adapter-revalidate "$emp_restore" "$emp_run" --ca "$emp_ca"

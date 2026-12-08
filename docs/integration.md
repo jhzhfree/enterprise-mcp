@@ -250,6 +250,8 @@ python3 integrations/python/inventory_adapter.py --catalog /run/config/connector
 
 报告的授权数量在同租户、同服务内按能力分别统计启用且具备连接及发现或使用权限的 Agent。激活序号和策略序号标识报告所用的快照。控制台可下载 JSON，管理自动化可通过 `GET /api/admin/v1/services/{slug}/releases/{id}/impact` 获取报告。[管理 API 契约](openapi.yaml)
 
+连接器目录更新后，可在 **发布管理 → 复验活动版本** 用当前目录验证活动快照。模拟测试通过后，新版本连同来源版本和测试证据进入审核，正在编辑的草稿继续保留。自动化可 POST `/api/admin/v1/services/{slug}/releases/revalidate`，传入活动版本 ID、激活序号、新版本号和变更摘要。[目录更新流程](production.md#上线前检查连接器目录) · [管理 API 契约](openapi.yaml)
+
 ## 接通后验收
 
 1. 用接入软件的实际端点和 Agent 身份执行发现，确认只返回已授权能力。列表游标按原字符串传递。
