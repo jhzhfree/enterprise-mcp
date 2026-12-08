@@ -143,7 +143,7 @@ public class OperationCatalog {
                 "The asset query parameter must have a unique query name.");
         if (definition.writes()) {
             Checks.demand(definition.body() != null && !definition.body().isEmpty() && definition.body().size() <= 16
-                    && definition.body().entrySet().stream().allMatch(entry -> Checks.name(entry.getKey())
+                    && definition.body().entrySet().stream().allMatch(entry -> Checks.asset(entry.getKey())
                     && Checks.name(entry.getValue()) && !"request_key".equals(entry.getValue())),
                     "Approved writes require a closed JSON body mapping.");
         } else {

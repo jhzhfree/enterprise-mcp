@@ -251,6 +251,27 @@ python3 integrations/python/inventory_adapter.py --catalog /run/config/connector
 
 部署时将适配器的 HTTPS 域名、端口和固定 IPv4 地址写入目录。Publisher 和适配器从秘密存储注入目录引用的同一组密钥及服务凭证。长期运行可将上述 WSGI 应用交给生产 Web 服务，独立适配器的业务函数可调用厂商 SDK、RPC 或私有网络中的既有服务。[双操作连接器示例](examples/inventory-adapter.connectors.json) · [Python 参考适配器](../integrations/python/inventory_adapter.py) · [受控写入](production.md#受控业务写入)
 
+### 同一适配器接入查询与审批写入
+
+`BusinessAdapter` 使用同一份连接器目录注册读回调与审批写入回调。各操作可以使用各自的租户、密钥、服务凭证、资产参数和域名。部署时可把 ERP、OA 和 WMS 分别放在拥有相应权限的进程中，也可在同一受管进程注册多个操作。
+
+```python
+from enterprise_mcp_adapter import BusinessAdapter
+
+application = BusinessAdapter(
+    catalog,
+    reads={"wms_stock_read": read_stock},
+    approved_writes={
+        "erp_purchase_requisition_create": create_requisition,
+        "oa_task_close": close_task,
+    },
+)
+```
+
+写回调接收 `ApprovedWrite`，包含已验证的租户、主体和资产、登记操作、幂等键、原文摘要以及已校验字段范围的 JSON 字段。适配器在回调前核对签名、有效期、服务凭证、资产、幂等键和正文摘要。业务回调继续检查现时授权和业务约束，并由同一业务事务保存业务结果及幂等记录。幂等记录至少按租户、操作和键隔离，并复核主体、资产与摘要。与原记录一致时返回同一回执，发生冲突时可抛出 `WriteConflict`。依赖外部厂商事务时，使用厂商自身的幂等或查单能力解决超时后状态未知的问题。
+
+沿用 `ReadAdapter` 的集成可以继续使用既有接口。混合读写可通过 WSGI 挂载，或在应用路由中调用 `BusinessAdapter.response` 并传入 `idempotency_key`、`content_type` 和原始 `body` 字节。用 `python3 -B -m unittest discover -s integrations/python` 验证接口路由、不同操作的权限边界和模拟业务库的幂等恢复。 [采购配置](examples/procurement.connectors.json) · [OA 与 WMS 配置](examples/oa-wms.connectors.json)
+
 ## 联调前核对 Agent 权限
 
 在服务的 **访问授权** 中加载 Agent，选择 **授权预检**。预检读取活动版本和已保存的授权，列出服务或 Agent 停用、缺少连接授权等情况，并为每项能力给出发现与调用判定。填入计划使用的资产编号，可以核对工具和资源模板的资产授权。

@@ -105,8 +105,7 @@ ERP 接收方使用服务凭证及签名断言共同核验租户、调用主体�
 签名中的 `bodySha256` 是最终 POST 正文字节的 SHA-256 小写十六进制值。
 `operationId` 必须等于 `Idempotency-Key`。ERP 在同一事务内保存幂等键、
 请求摘要和回执，重复请求返回已保存回执，摘要变化则拒绝。
-Python 接收端可复用 `verify_write_assertion`，并在自己的业务层复核成本中心、物料、
-金额和实际执行账号。
+Python 接收端可通过 `BusinessAdapter` 绑定写回调，并在业务层复核成本中心、物料、金额和实际执行账号。已有路由也可直接复用 `verify_write_assertion`。 [混合读写接入](integration.md#同一适配器接入查询与审批写入)
 
 MCP 工具错误在 `structuredContent.code` 中给出机器可读状态。
 已有写入记录时还提供 `structuredContent.write_request_id`。原错误文本继续供人工排查。

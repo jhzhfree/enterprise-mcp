@@ -17,7 +17,7 @@
     },
     "assertionKeyEnv": "EMP_UPSTREAM_PROCUREMENT_ASSERTION",
     "credentialEnv": "EMP_UPSTREAM_PROCUREMENT_CREDENTIAL",
-    "timeoutMs": 7000,
+    "timeoutMs": 5000,
     "fixture": {
       "costCenter": "CC-OPS",
       "requisitionId": "PR-example",

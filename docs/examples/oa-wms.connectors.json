@@ -1,0 +1,35 @@
+[
+  {
+    "key": "oa_task_close",
+    "title": "关闭 OA 待办",
+    "tenants": ["acme"],
+    "origin": "https://oa-adapter.example.internal",
+    "pinnedIpv4": "10.42.0.21",
+    "allowPrivate": true,
+    "path": "/oa/tasks/{asset}/close",
+    "query": {},
+    "output": {"asset_id": "/taskId", "status": "/status"},
+    "assertionKeyEnv": "EMP_UPSTREAM_OA_ASSERTION",
+    "credentialEnv": "EMP_UPSTREAM_OA_CREDENTIAL",
+    "timeoutMs": 3500,
+    "fixture": {"taskId": "TASK-001", "status": "closed"},
+    "mode": "APPROVED_WRITE",
+    "body": {"resolution": "resolution"}
+  },
+  {
+    "key": "wms_stock_read",
+    "title": "读取仓库库存",
+    "tenants": ["acme"],
+    "origin": "https://wms-adapter.example.internal",
+    "pinnedIpv4": "10.42.0.22",
+    "allowPrivate": true,
+    "path": "/wms/stock",
+    "assetQuery": "warehouse",
+    "query": {"sku": "item_code"},
+    "output": {"asset_id": "/warehouseId", "available": "/stock/available"},
+    "assertionKeyEnv": "EMP_UPSTREAM_WMS_ASSERTION",
+    "credentialEnv": "EMP_UPSTREAM_WMS_CREDENTIAL",
+    "timeoutMs": 2500,
+    "fixture": {"warehouseId": "WH-001", "stock": {"available": 25}}
+  }
+]

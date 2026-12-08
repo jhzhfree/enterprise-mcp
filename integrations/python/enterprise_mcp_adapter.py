@@ -1,4 +1,4 @@
-"""Expose explicitly configured, read-only business operations to Publisher."""
+"""Expose registered read and approved-write operations to Publisher."""
 
 import base64
 from collections.abc import Callable, Mapping
@@ -8,6 +8,7 @@ import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 import json
+import math
 import os
 import re
 import time
@@ -25,6 +26,7 @@ _OPERATION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 _KEY = re.compile(r"[A-Za-z0-9_-]{43}=?")
 _MAX_RESPONSE = 128 * 1024
+_MAX_REQUEST = 128 * 1024
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,23 @@ class Caller:
 
 
 ReadHandler = Callable[[Caller, Mapping[str, str]], dict[str, Any] | None]
+
+
+@dataclass(frozen=True)
+class ApprovedWrite:
+    caller: Caller
+    operation: str
+    idempotency_key: str
+    body_sha256: str
+    query: Mapping[str, str]
+    body: Mapping[str, Any]
+
+
+WriteHandler = Callable[[ApprovedWrite], dict[str, Any] | None]
+
+
+class WriteConflict(Exception):
+    """A business record already uses the same write key for different input."""
 
 
 def _matches(pattern, value):
@@ -98,7 +117,7 @@ def verify_read_assertion(assertion: str, asset: str, key: bytes, audience: str)
 def verify_write_assertion(assertion: str, asset: str, key: bytes, audience: str,
                            idempotency_key: str, body: bytes) -> Caller | None:
     """Validate the signed operation ID and exact JSON bytes before an ERP write."""
-    if not isinstance(body, bytes) or len(body) > _MAX_RESPONSE:
+    if not isinstance(body, bytes) or len(body) > _MAX_REQUEST:
         return None
     if not _matches(_OPERATION_ID, idempotency_key):
         return None
@@ -114,14 +133,20 @@ class _Operation:
     path: re.Pattern
     asset_query: str | None
     query_fields: frozenset[str]
-    handler: ReadHandler
+    handler: ReadHandler | WriteHandler
+    body_fields: frozenset[str] | None
     signing_key: bytes = field(repr=False)
     bearer: str | None = field(repr=False)
 
     @classmethod
-    def load(cls, definition, handler, secrets):
+    def load(cls, definition, handler, secrets, *, write):
         key = definition["key"]
-        if definition.get("mode") is not None or definition.get("body") is not None:
+        body = definition.get("body")
+        if write:
+            if (definition.get("mode") != "APPROVED_WRITE" or not isinstance(body, dict)
+                    or not 1 <= len(body) <= 16 or not all(_matches(ASSET, name) for name in body)):
+                raise ValueError(f"Operation {key} needs an approved-write catalog entry with body fields.")
+        elif definition.get("mode") is not None or body is not None:
             raise ValueError(f"Operation {key} must be a read-only catalog entry.")
         tenants = definition.get("tenants")
         if not isinstance(tenants, list) or not tenants or not all(_matches(_SLUG, tenant) for tenant in tenants):
@@ -145,7 +170,7 @@ class _Operation:
                 raise ValueError(f"Operation {key} needs its configured service credential.")
         pattern = re.escape(path).replace(re.escape("{asset}"), f"(?P<asset>{ASSET.pattern})")
         return cls(key, frozenset(tenants), re.compile(pattern), asset_query, frozenset(query), handler,
-                   decode_segment(encoded_key.rstrip("=")), bearer)
+                   frozenset(body) if write else None, decode_segment(encoded_key.rstrip("=")), bearer)
 
     def parameters(self, match, raw_query):
         if re.search(r"%(?![0-9a-fA-F]{2})", raw_query):
@@ -161,8 +186,8 @@ class _Operation:
             raise ValueError("Invalid operation parameters.")
         return asset, query
 
-    def authorized_caller(self, signed, asset, authorization):
-        caller = signed.verify(self.signing_key, self.key, asset) if signed else None
+    def authorized_caller(self, signed, asset, authorization, operation_id=None, body_sha256=None):
+        caller = signed.verify(self.signing_key, self.key, asset, operation_id, body_sha256) if signed else None
         if caller is None or caller.tenant not in self.tenants:
             return None
         if self.bearer is not None and (
@@ -177,7 +202,7 @@ def _unavailable():
     return 404, {"code": "ASSET_UNAVAILABLE"}
 
 
-def _http_result(status, result):
+def _http_result(status, result, allow="GET"):
     try:
         body = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
         if len(body) > _MAX_RESPONSE:
@@ -186,17 +211,32 @@ def _http_result(status, result):
         status, body = 502, b'{"code":"INVALID_ADAPTER_RESULT"}'
     headers = [("Content-Type", "application/json"), ("Cache-Control", "no-store"), ("Content-Length", str(len(body)))]
     if status == 405:
-        headers.append(("Allow", "GET"))
+        headers.append(("Allow", allow))
     return status, headers, body
 
 
-class ReadAdapter:
-    """Bind a subset of trusted catalog entries to business callbacks or mount as a WSGI app."""
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON fields.")
+    return fields
 
-    def __init__(self, catalog: list[dict], handlers: Mapping[str, ReadHandler], *,
+
+def _reject_constant(_):
+    raise ValueError("Invalid JSON number.")
+
+
+class BusinessAdapter:
+    """Mount registered business callbacks as a WSGI app or call response from a router."""
+
+    def __init__(self, catalog: list[dict], reads: Mapping[str, ReadHandler], *,
+                 approved_writes: Mapping[str, WriteHandler] | None = None,
                  secrets: Mapping[str, str] | None = None):
-        if not isinstance(catalog, list) or not 1 <= len(catalog) <= 100 or not handlers:
-            raise ValueError("Supply a connector catalog and at least one read handler.")
+        writes = approved_writes or {}
+        handlers = {**reads, **writes}
+        if (not isinstance(catalog, list) or not 1 <= len(catalog) <= 100 or not handlers
+                or reads.keys() & writes.keys()):
+            raise ValueError("Supply a connector catalog with distinct registered handlers.")
         definitions = {}
         for entry in catalog:
             key = entry.get("key") if isinstance(entry, dict) else None
@@ -206,18 +246,22 @@ class ReadAdapter:
         if any(key not in definitions or not callable(handler) for key, handler in handlers.items()):
             raise ValueError("Each handler needs a matching catalog operation.")
         settings = os.environ if secrets is None else secrets
-        self._operations = tuple(_Operation.load(definitions[key], handler, settings) for key, handler in handlers.items())
+        self._operations = tuple(_Operation.load(definitions[key], handler, settings, write=key in writes)
+                                 for key, handler in handlers.items())
+        self._methods = frozenset(method for method, handlers in (("GET", reads), ("POST", writes)) if handlers)
 
-    def response(self, method: str, target: str, assertion: str | None, authorization: str | None = None):
+    def response(self, method: str, target: str, assertion: str | None, authorization: str | None = None, *,
+                 idempotency_key: str | None = None, body: bytes = b"", content_type: str = ""):
         """Handle one origin-form request and return HTTP status and JSON data."""
-        if method != "GET":
+        if method not in self._methods:
             return 405, {"code": "METHOD_NOT_ALLOWED"}
         if (not isinstance(target, str) or not target.startswith("/") or target.startswith("//")
                 or len(target) > 64 * 1024 or re.search(r"[^!-~]|#", target)):
             return _unavailable()
         route = urlsplit(target)
         matches = [(operation, match) for operation in self._operations
-                   if (match := operation.path.fullmatch(route.path)) is not None]
+                   if (operation.body_fields is not None) == (method == "POST")
+                   and (match := operation.path.fullmatch(route.path)) is not None]
         if not matches:
             return _unavailable()
         signed = _Assertion.read(assertion)
@@ -233,11 +277,35 @@ class ReadAdapter:
             asset, query = operation.parameters(match, route.query)
         except ValueError:
             return 400, {"code": "INVALID_OPERATION_PARAMETERS"}
-        caller = operation.authorized_caller(signed, asset, authorization)
+        body_sha256 = None
+        if operation.body_fields is not None:
+            if (not _matches(_OPERATION_ID, idempotency_key) or not isinstance(body, bytes)
+                    or not 1 <= len(body) <= _MAX_REQUEST):
+                return _unavailable()
+            body_sha256 = hashlib.sha256(body).hexdigest()
+        caller = operation.authorized_caller(signed, asset, authorization, idempotency_key, body_sha256)
         if caller is None:
             return _unavailable()
+        if operation.body_fields is not None:
+            if content_type.split(";", 1)[0].strip().lower() != "application/json":
+                return 415, {"code": "INVALID_OPERATION_CONTENT_TYPE"}
+            try:
+                fields = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields,
+                                    parse_constant=_reject_constant)
+                if (not isinstance(fields, dict) or not fields.keys() <= operation.body_fields
+                        or not all(type(value) in (str, int, bool)
+                                   or (type(value) is float and math.isfinite(value)) for value in fields.values())):
+                    raise ValueError("Invalid write fields.")
+            except (ValueError, RecursionError):
+                return 400, {"code": "INVALID_OPERATION_BODY"}
         try:
-            result = operation.handler(caller, query)
+            if operation.body_fields is None:
+                result = operation.handler(caller, query)
+            else:
+                result = operation.handler(ApprovedWrite(caller, operation.key, idempotency_key,
+                                                          body_sha256, query, fields))
+        except WriteConflict:
+            return 409, {"code": "WRITE_KEY_CONFLICT"}
         except Exception:
             return 502, {"code": "ADAPTER_UNAVAILABLE"}
         if result is None:
@@ -251,11 +319,32 @@ class ReadAdapter:
         target = environ.get("SCRIPT_NAME", "") + environ.get("PATH_INFO", "")
         if environ.get("QUERY_STRING"):
             target += "?" + environ["QUERY_STRING"]
-        status, headers, body = _http_result(*self.response(environ["REQUEST_METHOD"], target,
-                                                            environ.get("HTTP_X_EMP_ASSERTION"),
-                                                            environ.get("HTTP_AUTHORIZATION")))
+        method = environ["REQUEST_METHOD"]
+        options = {}
+        if method == "POST" and "POST" in self._methods:
+            length = environ.get("CONTENT_LENGTH", "")
+            if not re.fullmatch(r"[0-9]{1,6}", length or "") or not 1 <= int(length) <= _MAX_REQUEST:
+                status, headers, body = _http_result(400, {"code": "INVALID_OPERATION_BODY"})
+                start_response(f"{status} {HTTPStatus(status).phrase}", headers)
+                return [body]
+            options = {"idempotency_key": environ.get("HTTP_IDEMPOTENCY_KEY"),
+                       "body": environ["wsgi.input"].read(int(length)),
+                       "content_type": environ.get("CONTENT_TYPE", "")}
+            if len(options["body"]) != int(length):
+                options["body"] = b""
+        status, headers, body = _http_result(*self.response(method, target, environ.get("HTTP_X_EMP_ASSERTION"),
+                                                            environ.get("HTTP_AUTHORIZATION"), **options),
+                                             allow=", ".join(sorted(self._methods)))
         start_response(f"{status} {HTTPStatus(status).phrase}", headers)
-        return [] if environ["REQUEST_METHOD"] == "HEAD" else [body]
+        return [] if method == "HEAD" else [body]
+
+
+class ReadAdapter(BusinessAdapter):
+    """Bind only read operations using the existing callback and WSGI interface."""
+
+    def __init__(self, catalog: list[dict], handlers: Mapping[str, ReadHandler], *,
+                 secrets: Mapping[str, str] | None = None):
+        super().__init__(catalog, handlers, secrets=secrets)
 
 
 def http_handler(dispatch):
