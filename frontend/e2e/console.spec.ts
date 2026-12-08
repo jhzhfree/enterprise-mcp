@@ -439,3 +439,74 @@ test('审核人从跨服务审批批准工单，Agent 以同一请求标识完�
   await page.getByRole('button', { name: '打开申请' }).click()
   await expect(dialog.getByText('已完成', { exact: true })).toBeVisible()
 })
+
+test('ERP 撤权可按员工查询，审核员登记人工核对并打开审计', async ({ page }) => {
+  const requestId = randomUUID()
+  const reconciliationId = randomUUID()
+  const grantId = randomUUID()
+  const recordedAt = '2026-11-25T12:30:00Z'
+  const attention = {
+    id: '43', grantId, requestId, subject: 'earth-employee', connection: 'erp-east', account: 'ERP_EAST_01',
+    state: 'ATTENTION', requestedBy: 'workload-employee', attempts: 9, deadlineAt: recordedAt,
+    nextAttemptAt: null, lastAttemptAt: '2026-11-25T12:28:00Z', lastResult: 'ERP_UNAVAILABLE',
+    reconciliation: null,
+  }
+  const reconciled = {
+    ...attention, state: 'RECONCILED',
+    reconciliation: { reference: 'ERP-OPS-117', reviewer: 'reviewer', requestId: reconciliationId, recordedAt },
+  }
+  let recorded = false
+  await page.route('**/api/admin/v1/employee-revocations?**', async route => {
+    const query = new URL(route.request().url()).searchParams
+    const selected = recorded ? reconciled : attention
+    const matches = (!query.get('subject') || query.get('subject') === selected.subject)
+      && (!query.get('connection') || query.get('connection') === selected.connection)
+      && (!query.get('state') || query.get('state') === selected.state)
+    await route.fulfill({ json: { data: { items: matches ? [selected] : [], nextCursor: null }, requestId } })
+  })
+  await page.route('**/api/admin/v1/employee-revocations/*/reconciliation', async route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toEqual({ reference: reconciled.reconciliation.reference })
+    recorded = true
+    await route.fulfill({ json: { data: reconciled, requestId: reconciliationId } })
+  })
+  await page.route('**/api/admin/v1/audit?**', async route => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get('requestId')).toBe(reconciliationId)
+    await route.fulfill({ json: { data: { items: [{
+      id: '12', requestId: reconciliationId, subject: 'reviewer', service: null, releaseId: null,
+      action: 'EMPLOYEE_OAUTH_ERP_RECONCILE', result: 'RECONCILED', target: 'erp-east/earth-employee',
+      durationMs: 0, createdAt: recordedAt,
+    }], nextCursor: null }, requestId } })
+  })
+
+  await page.goto('/')
+  await login(page, 'AUTHOR')
+  const nav = page.getByRole('navigation', { name: '控制台导航' })
+  await expect(nav.getByRole('button', { name: 'ERP 撤权' })).toHaveCount(0)
+  await switchOperator(page, 'AUDITOR')
+  await nav.getByRole('button', { name: 'ERP 撤权' }).click()
+  await page.getByRole('button', { name: '查看详情' }).click()
+  const dialog = page.getByRole('dialog', { name: 'ERP 撤权详情' })
+  await expect(dialog.getByText('ERP 接口未确认撤销')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '登记人工核对' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: '关闭', exact: true }).first().click()
+
+  await switchOperator(page, 'REVIEWER')
+  await nav.getByRole('button', { name: 'ERP 撤权' }).click()
+  await page.getByLabel('连接标识').fill('erp-east')
+  await page.getByLabel('员工主体').fill('earth-employee')
+  await page.getByLabel('撤权状态').selectOption('ATTENTION')
+  const search = page.waitForRequest(request => request.url().includes('state=ATTENTION'))
+  await page.getByRole('button', { name: '查询', exact: true }).click()
+  expect(new URL((await search).url()).searchParams.get('subject')).toBe('earth-employee')
+  await page.getByRole('button', { name: '查看详情' }).click()
+  await dialog.getByLabel('ERP 工单号或回执号').fill(reconciled.reconciliation.reference)
+  await dialog.getByRole('button', { name: '登记人工核对' }).click()
+  await expect(dialog.getByText('已登记人工核对', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('ERP-OPS-117', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: '查看人工核对审计' }).click()
+  await expect(page.getByRole('heading', { name: '审计日志' })).toBeVisible()
+  await expect(page.getByLabel('请求 ID', { exact: true })).toHaveValue(reconciliationId)
+  await expect(page.getByRole('cell', { name: /登记 ERP 人工核对/ })).toBeVisible()
+})

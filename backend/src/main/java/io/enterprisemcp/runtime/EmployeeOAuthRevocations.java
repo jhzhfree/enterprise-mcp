@@ -34,6 +34,8 @@ class EmployeeOAuthRevocations {
     private record Job(String grant, String tenant, String connection, String subject, String requestedBy, String requestId,
                        String provider, byte[] token, int attempts, Instant deadline) {}
 
+    private enum RevocationResult { CONFIRMED, PROVIDER_MISSING, PROVIDER_CHANGED, ERP_UNAVAILABLE, CREDENTIAL_UNAVAILABLE }
+
     EmployeeOAuthRevocations(JdbcTemplate jdbc, Clock clock, EmployeeOAuth oauth, WritePayloads encrypted,
                              PublisherStore store, PlatformTransactionManager transactionManager) {
         this.jdbc = jdbc;
@@ -61,10 +63,11 @@ class EmployeeOAuthRevocations {
         jdbc.update("""
                 INSERT INTO emp_employee_oauth_revocation
                 (grant_id,tenant,connection_key,subject,account,requested_by,request_id,provider_hash,refresh_token,state,
-                 next_attempt_at,deadline_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                 next_attempt_at,deadline_at,last_result)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, grant.id(), tenant, connection, subject, grant.account(), request.actor().subject(),
-                request.requestId(), provider, refresh, state, Timestamp.from(now), Timestamp.from(now.plus(RETRY_WINDOW)));
+                request.requestId(), provider, refresh, state, Timestamp.from(now), Timestamp.from(now.plus(RETRY_WINDOW)),
+                refresh == null ? RevocationResult.CREDENTIAL_UNAVAILABLE.name() : null);
         store.audit(request, null, null, AUDIT_ACTION, connection + "/" + subject, state, 0);
         if (refresh == null) {
             LOG.warn("ERP revocation needs attention for grant {}", grant.id());
@@ -81,7 +84,7 @@ class EmployeeOAuthRevocations {
     String status(String grant) {
         return jdbc.queryForList("""
                 SELECT state FROM emp_employee_oauth_revocation
-                WHERE grant_id=?
+                WHERE grant_id=? AND state<>'RECONCILED'
                 """, String.class, grant).stream().findFirst().orElse(null);
     }
 
@@ -120,17 +123,20 @@ class EmployeeOAuthRevocations {
             return;
         }
         Job job = jobs.getFirst();
-        boolean confirmed = job.deadline().isAfter(clock.instant()) && revoke(job);
+        RevocationResult result = job.deadline().isAfter(clock.instant()) ? revoke(job) : null;
         Instant end = clock.instant();
-        String state = confirmed ? "CONFIRMED" : job.deadline().isAfter(end) ? "PENDING" : "ATTENTION";
+        String state = result == RevocationResult.CONFIRMED ? "CONFIRMED"
+                : job.deadline().isAfter(end) ? "PENDING" : "ATTENTION";
         long seconds = Math.min(300, 5L << Math.min(6, job.attempts() - 1));
         Instant retry = end.plusSeconds(seconds);
         Integer updated = transactions.execute(transaction -> {
             int changed = jdbc.update("""
-                    UPDATE emp_employee_oauth_revocation SET state=?,refresh_token=?,next_attempt_at=?,lease_token=NULL,lease_until=NULL
+                    UPDATE emp_employee_oauth_revocation SET state=?,refresh_token=?,next_attempt_at=?,lease_token=NULL,lease_until=NULL,
+                    last_attempt_at=COALESCE(?,last_attempt_at),last_result=COALESCE(?,last_result)
                     WHERE id=? AND lease_token=?
                     """, state, state.equals("PENDING") ? job.token() : null,
-                    Timestamp.from(retry.isBefore(job.deadline()) ? retry : job.deadline()), id, lease);
+                    Timestamp.from(retry.isBefore(job.deadline()) ? retry : job.deadline()),
+                    result == null ? null : now, result == null ? null : result.name(), id, lease);
             if (changed == 1 && !state.equals("PENDING")) {
                 store.audit(job.tenant(), job.requestedBy(), job.requestId(), null, null, AUDIT_ACTION,
                         job.connection() + "/" + job.subject(), state, 0);
@@ -142,16 +148,19 @@ class EmployeeOAuthRevocations {
         }
     }
 
-    private boolean revoke(Job job) {
+    private RevocationResult revoke(Job job) {
         var provider = oauth.provider(job.tenant(), job.connection());
-        if (provider == null || !Objects.equals(provider.binding, job.provider())) {
-            return false;
+        if (provider == null) {
+            return RevocationResult.PROVIDER_MISSING;
+        }
+        if (!Objects.equals(provider.binding, job.provider())) {
+            return RevocationResult.PROVIDER_CHANGED;
         }
         try {
             var refresh = encrypted.open(job.tenant(), job.connection(), job.grant(), PURPOSE, job.token()).textValue();
-            return oauth.revoke(provider, refresh);
+            return oauth.revoke(provider, refresh) ? RevocationResult.CONFIRMED : RevocationResult.ERP_UNAVAILABLE;
         } catch (Problem failure) {
-            return false;
+            return RevocationResult.CREDENTIAL_UNAVAILABLE;
         }
     }
 }

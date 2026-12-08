@@ -313,6 +313,63 @@ class PublisherFlowTest {
     }
 
     @Test
+    void revocationOperationsAreTenantScopedAndDistinguishReviewerEvidence() throws Exception {
+        String subject = slug("revocation-employee");
+        String connection = "erp-employee-test";
+        String pending = fixtureRevocation("acme", connection, subject, "PENDING");
+        String attention = fixtureRevocation("acme", connection, subject, "ATTENTION");
+        String otherTenant = fixtureRevocation("nova", connection, subject, "ATTENTION");
+        String path = "/employee-revocations";
+        String query = path + "?connection=" + connection + "&subject=" + subject;
+        request(port, author, "GET", API + query, null, 403);
+        request(port, agent(author).secret(), "GET", API + query, null, 403);
+        request(port, reviewer, "GET", API + path + "?before=0", null, 422);
+        request(port, reviewer, "GET", API + path + "?state=UNKNOWN", null, 400);
+        assertThat(data(novaReviewer, "GET", query, null, 200).at("/items/0/grantId").textValue()).isEqualTo(otherTenant);
+
+        JsonNode first = data(auditor, "GET", query + "&limit=1", null, 200);
+        assertThat(first.path("items")).hasSize(1);
+        assertThat(first.at("/items/0/grantId").textValue()).isEqualTo(attention);
+        JsonNode second = data(reviewer, "GET", query + "&before=" + first.path("nextCursor").asText(), null, 200);
+        assertThat(second.path("items")).hasSize(1);
+        assertThat(second.at("/items/0/grantId").textValue()).isEqualTo(pending);
+        assertThat(second.at("/items/0/nextAttemptAt").isTextual()).isTrue();
+        assertThat(second.toString()).doesNotContain("providerHash", "refreshToken", "leaseToken", "fixture-secret");
+
+        var form = Map.of("reference", "ERP-TICKET-420");
+        String reconcile = path + "/" + attention + "/reconciliation";
+        request(port, auditor, "POST", API + reconcile, form, 403);
+        request(port, novaReviewer, "POST", API + reconcile, form, 404);
+        request(port, reviewer, "POST", API + path + "/" + pending + "/reconciliation", form, 409);
+        request(port, reviewer, "POST", API + reconcile, Map.of("reference", "not an ERP reference"), 422);
+        JsonNode recorded = data(reviewer, "POST", reconcile, form, 200);
+        assertThat(recorded.path("state").textValue()).isEqualTo("RECONCILED");
+        assertThat(recorded.at("/reconciliation/reference").textValue()).isEqualTo("ERP-TICKET-420");
+        assertThat(recorded.at("/reconciliation/reviewer").textValue()).isEqualTo("reviewer");
+        assertThat(recorded.path("nextAttemptAt").isNull()).isTrue();
+        request(port, reviewer, "POST", API + reconcile, form, 409);
+        String auditId = recorded.at("/reconciliation/requestId").textValue();
+        JsonNode events = data(auditor, "GET", "/audit?requestId=" + auditId, null, 200).path("items");
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).path("action").textValue()).isEqualTo("EMPLOYEE_OAUTH_ERP_RECONCILE");
+        assertThat(events.get(0).path("target").textValue()).isEqualTo(connection + "/" + subject);
+        assertThat(data(auditor, "GET", query + "&state=ATTENTION", null, 200).path("items")).isEmpty();
+        assertThat(data(auditor, "GET", query + "&state=RECONCILED", null, 200).at("/items/0")).isEqualTo(recorded);
+    }
+
+    private String fixtureRevocation(String tenant, String connection, String subject, String state) {
+        String grant = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO emp_employee_oauth_revocation
+                (grant_id,tenant,connection_key,subject,account,requested_by,request_id,provider_hash,refresh_token,state,
+                next_attempt_at,deadline_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)
+                """, grant, tenant, connection, subject, "ERP-EMPLOYEE", "reviewer", UUID.randomUUID().toString(),
+                "f".repeat(64), state.equals("PENDING") ? "fixture-secret".getBytes(java.nio.charset.StandardCharsets.UTF_8) : null, state);
+        return grant;
+    }
+
+    @Test
     void sdkInitializesDiscoversAndUsesFourCapabilityKinds() throws Exception {
         String service = slug("inventory");
         setupDraft(author, service, "巡检指南 v1", sampleCapabilities(true));

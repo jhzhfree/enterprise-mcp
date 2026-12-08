@@ -549,6 +549,80 @@ paths:
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
+  /employee-revocations:
+    get:
+      summary: 查询当前租户的员工 ERP 撤权记录
+      description: 审核员和审计员可查询撤权进度、上次处理结果和人工核对记录。使用上一页的 nextCursor 查询更早记录。
+      parameters:
+      - name: connection
+        in: query
+        schema: { type: string }
+      - name: subject
+        in: query
+        schema: { type: string }
+      - name: state
+        in: query
+        schema:
+          $ref: '#/components/schemas/EmployeeRevocationState'
+      - $ref: '#/components/parameters/AuditBefore'
+      - name: limit
+        in: query
+        schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: 按记录 ID 倒序返回撤权记录
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    type: object
+                    required: [items, nextCursor]
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/EmployeeRevocation'
+                      nextCursor: { type: [string, 'null'] }
+                  requestId: { type: string, format: uuid }
+        default:
+          $ref: '#/components/responses/Problem'
+  /employee-revocations/{grant}/reconciliation:
+    post:
+      summary: 登记 ERP 人工核对
+      description: 审核员在 ERP 中核对原授权后，可为 ATTENTION 状态的撤权登记工单号或回执号。
+      parameters:
+      - name: grant
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reference]
+              properties:
+                reference: { type: string, maxLength: 120, pattern: '^[A-Za-z0-9][A-Za-z0-9._/#:-]{0,119}$' }
+      responses:
+        '200':
+          description: 已登记人工核对
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/EmployeeRevocation'
+                  requestId: { type: string, format: uuid }
+        '409':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /operations/impact:
     post:
       summary: 检查候选连接器目录对活动发布的影响
@@ -3098,6 +3172,36 @@ components:
       required:
       - items
       - nextCursor
+    EmployeeRevocationState:
+      type: string
+      enum: [PENDING, CONFIRMED, ATTENTION, RECONCILED]
+    EmployeeRevocation:
+      type: object
+      required: [id, grantId, connection, subject, account, state, attempts, requestedBy, requestId,
+                 lastAttemptAt, lastResult, nextAttemptAt, deadlineAt, reconciliation]
+      properties:
+        id: { type: string }
+        grantId: { type: string, format: uuid }
+        connection: { type: string }
+        subject: { type: string }
+        account: { type: string }
+        state:
+          $ref: '#/components/schemas/EmployeeRevocationState'
+        attempts: { type: integer, minimum: 0 }
+        requestedBy: { type: string }
+        requestId: { type: string, format: uuid }
+        lastAttemptAt: { type: [string, 'null'], format: date-time }
+        lastResult: { type: [string, 'null'] }
+        nextAttemptAt: { type: [string, 'null'], format: date-time }
+        deadlineAt: { type: string, format: date-time }
+        reconciliation:
+          type: [object, 'null']
+          required: [reference, reviewer, recordedAt, requestId]
+          properties:
+            reference: { type: string }
+            reviewer: { type: string }
+            recordedAt: { type: string, format: date-time }
+            requestId: { type: string, format: uuid }
     AuditEventPage:
       type: object
       properties:

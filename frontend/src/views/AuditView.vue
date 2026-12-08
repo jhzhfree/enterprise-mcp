@@ -5,11 +5,11 @@ import { type Api, copyText, describeError, downloadJson } from '../api'
 import Modal from '../components/Modal.vue'
 import { type AuditEvent, type AuditExport, type Page, timeLabel } from '../types'
 
-const props = defineProps<{ api: Api }>()
+const props = defineProps<{ api: Api; initialRequestId?: string }>()
 const emptyFilters = {
   service: '', subject: '', action: '', result: '', target: '', requestId: '', releaseId: '', from: '', to: '',
 }
-const filters = reactive({ ...emptyFilters })
+const filters = reactive({ ...emptyFilters, requestId: props.initialRequestId ?? '' })
 const applied = ref('')
 const entries = ref<AuditEvent[]>([])
 const next = ref<string | null>(null)
@@ -32,6 +32,8 @@ const labels: Record<string, string> = {
   MCP_CONNECT: 'MCP 连接', MCP_LIST: 'MCP 发现', MCP_CALL: '工具调用', MCP_READ: '资源读取', MCP_PROMPT: '提示词渲染',
   MCP_CONNECTION: '业务连接调用', CONNECTION_ENABLE: '恢复业务连接', CONNECTION_SUSPEND: '停用业务连接',
   MCP_EXECUTION_ACCOUNT: '业务执行账号', EMPLOYEE_ACCOUNT_GRANT: '授予员工委托', EMPLOYEE_ACCOUNT_REVOKE: '撤销员工委托',
+  EMPLOYEE_OAUTH_REVOKE: '撤销员工授权', EMPLOYEE_OAUTH_POLICY_REVOKE: '员工身份撤权',
+  EMPLOYEE_OAUTH_ERP_REVOKE: 'ERP 撤权处理', EMPLOYEE_OAUTH_ERP_RECONCILE: '登记 ERP 人工核对',
   AUDIT_EXPORT: '导出审计',
 }
 
@@ -144,7 +146,7 @@ onMounted(() => load())
         </select></label>
         <label>结果代码<input v-model.trim="filters.result" placeholder="例如 OK" maxlength="40" /></label>
       </fieldset>
-      <details ref="moreFilters" class="audit-more">
+      <details ref="moreFilters" class="audit-more" :open="Boolean(initialRequestId)">
         <summary>更多筛选</summary>
         <fieldset class="audit-filter-grid" :disabled="busy">
           <label>开始时间 (UTC)<input v-model="filters.from" type="datetime-local" step="1" /></label>

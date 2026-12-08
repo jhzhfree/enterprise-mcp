@@ -34,11 +34,12 @@ public class AdminController {
     private final ConnectorImpacts connectorImpacts;
     private final BusinessConnections businessConnections;
     private final EmployeeAccounts employeeAccounts;
+    private final EmployeeRevocationAdmin employeeRevocations;
 
     public AdminController(PublisherAdmin admin, PublisherStore store, OperationCatalog catalog, OAuthAuthorities authorities,
                            PublicEndpoints endpoints, OpenApiDrafts openApiDrafts, ConnectionProfiles profiles,
                            ConnectorImpacts connectorImpacts, BusinessConnections businessConnections,
-                           EmployeeAccounts employeeAccounts) {
+                           EmployeeAccounts employeeAccounts, EmployeeRevocationAdmin employeeRevocations) {
         this.admin = admin;
         this.store = store;
         this.catalog = catalog;
@@ -49,6 +50,7 @@ public class AdminController {
         this.connectorImpacts = connectorImpacts;
         this.businessConnections = businessConnections;
         this.employeeAccounts = employeeAccounts;
+        this.employeeRevocations = employeeRevocations;
     }
 
     record Envelope(Object data, String requestId) {}
@@ -65,6 +67,7 @@ public class AdminController {
     record CreateAgent(String slug, String name) {}
     record IssueKey(int days) {}
     record AgentStatus(Boolean enabled, String reason) {}
+    record RevocationReconciliation(String reference) {}
     record IdentityChange(String issuer, String externalSubject, Boolean bind) {}
     record SetAccess(Long expectedPolicyEpoch, boolean connect, List<Scope> capabilities) {}
 
@@ -165,6 +168,21 @@ public class AdminController {
     void revokeEmployeeAccount(HttpServletRequest request, @PathVariable String key, @PathVariable String subject,
                                @RequestParam String expectedId) {
         employeeAccounts.revoke(context(request), key, subject, expectedId);
+    }
+
+    @GetMapping("/employee-revocations")
+    Envelope employeeRevocations(HttpServletRequest request, @RequestParam(required = false) String connection,
+                                 @RequestParam(required = false) String subject,
+                                 @RequestParam(required = false) EmployeeRevocationAdmin.State state,
+                                 @RequestParam(defaultValue = "9223372036854775807") long before,
+                                 @RequestParam(defaultValue = "50") int limit) {
+        return answer(request, employeeRevocations.list(actor(request), connection, subject, state, before, count(limit)));
+    }
+
+    @PostMapping("/employee-revocations/{grant}/reconciliation")
+    Envelope reconcileEmployeeRevocation(HttpServletRequest request, @PathVariable String grant,
+                                         @RequestBody RevocationReconciliation form) {
+        return answer(request, employeeRevocations.reconcile(context(request), grant, form.reference()));
     }
 
     @PostMapping(value = "/operations/impact", consumes = "application/json")

@@ -131,12 +131,16 @@ class EmployeeConsentTest {
         revocations.processDue();
         verify(oauth, times(0)).revoke(eq(changed), anyString());
         verify(oauth, times(0)).revoke(eq(provider), anyString());
+        assertThat(jdbc.queryForObject("SELECT last_result FROM emp_employee_oauth_revocation WHERE grant_id=?",
+                String.class, grant)).isEqualTo("PROVIDER_CHANGED");
         when(oauth.provider(TENANT, CONNECTION)).thenReturn(provider);
         makeDue(grant);
         CompletableFuture.allOf(CompletableFuture.runAsync(revocations::processDue),
                 CompletableFuture.runAsync(revocations::processDue)).join();
         verify(oauth, times(1)).revoke(provider, "initial-refresh");
         assertThat(status(employee).providerRevocation()).isEqualTo("PENDING");
+        assertThat(jdbc.queryForObject("SELECT last_result FROM emp_employee_oauth_revocation WHERE grant_id=?",
+                String.class, grant)).isEqualTo("ERP_UNAVAILABLE");
 
         // Recover a task left behind by a worker that stopped before recording a result.
         makeDue(grant);

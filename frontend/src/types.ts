@@ -273,6 +273,25 @@ export interface IssuedKey {
   expiresAt: string
 }
 
+export type RevocationState = 'PENDING' | 'CONFIRMED' | 'ATTENTION' | 'RECONCILED'
+
+export interface EmployeeRevocation {
+  id: string
+  grantId: string
+  connection: string
+  subject: string
+  account: string
+  state: RevocationState
+  attempts: number
+  requestedBy: string
+  requestId: string
+  lastAttemptAt: string | null
+  lastResult: string | null
+  nextAttemptAt: string | null
+  deadlineAt: string
+  reconciliation: { reference: string; reviewer: string; recordedAt: string; requestId: string } | null
+}
+
 export interface AuditEvent {
   id: string
   subject: string

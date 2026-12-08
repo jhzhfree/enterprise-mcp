@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Activity, ArrowRight, Boxes, ClipboardCheck, GitBranch, KeyRound, Layers3, LogOut, Radio, ScrollText, ShieldCheck } from '@lucide/vue'
+import { Activity, ArrowRight, Boxes, ClipboardCheck, GitBranch, KeyRound, Layers3, LogOut, Radio, ScrollText, ShieldCheck, ShieldOff } from '@lucide/vue'
 import { apiWith, describeError } from './api'
 import type { Actor } from './types'
 import { roleNames } from './types'
 import AuditView from './views/AuditView.vue'
 import OperationsView from './views/OperationsView.vue'
+import RevocationsView from './views/RevocationsView.vue'
 import ServicesView from './views/ServicesView.vue'
 import ServiceView from './views/ServiceView.vue'
 import SubjectsView from './views/SubjectsView.vue'
@@ -16,17 +17,23 @@ const bearer = ref('')
 const entry = ref('')
 const loginError = ref('')
 const signingIn = ref(false)
-const current = ref<'services' | 'operations' | 'subjects' | 'writeQueue' | 'audit'>('services')
+const current = ref<'services' | 'operations' | 'subjects' | 'writeQueue' | 'revocations' | 'audit'>('services')
 const selectedService = ref('')
+const auditRequest = ref('')
 const api = computed(() => apiWith(bearer.value))
 const menu = [
   { id: 'services', label: 'MCP 服务', icon: Layers3 },
   { id: 'operations', label: '后端操作', icon: Boxes },
   { id: 'subjects', label: '主体与凭证', icon: KeyRound },
   { id: 'writeQueue', label: '跨服务审批', icon: ClipboardCheck },
+  { id: 'revocations', label: 'ERP 撤权', icon: ShieldOff },
   { id: 'audit', label: '审计日志', icon: ScrollText },
 ] as const
-const visibleMenu = computed(() => menu.filter(item => item.id !== 'writeQueue' || actor.value?.role === 'REVIEWER'))
+const visibleMenu = computed(() => menu.filter(item => {
+  if (item.id === 'writeQueue') return actor.value?.role === 'REVIEWER'
+  if (item.id === 'revocations') return actor.value?.role === 'REVIEWER' || actor.value?.role === 'AUDITOR'
+  return true
+}))
 
 async function signIn() {
   loginError.value = ''
@@ -38,6 +45,7 @@ async function signIn() {
     entry.value = ''
     current.value = 'services'
     selectedService.value = ''
+    auditRequest.value = ''
   } catch (error) {
     loginError.value = describeError(error)
   } finally {
@@ -52,7 +60,13 @@ function signOut() {
 
 function navigate(view: typeof current.value) {
   selectedService.value = ''
+  auditRequest.value = ''
   current.value = view
+}
+
+function openAudit(requestId: string) {
+  navigate('audit')
+  auditRequest.value = requestId
 }
 
 function openService(slug: string) {
@@ -127,7 +141,8 @@ function openService(slug: string) {
         <OperationsView v-else-if="current === 'operations'" :api="api" :can-manage="actor.role === 'REVIEWER'" @open="openService" />
         <SubjectsView v-else-if="current === 'subjects'" :api="api" :can-write="actor.role === 'AUTHOR'" />
         <WriteQueueView v-else-if="current === 'writeQueue' && actor.role === 'REVIEWER'" :api="api" />
-        <AuditView v-else :api="api" />
+        <RevocationsView v-else-if="current === 'revocations'" :api="api" :can-reconcile="actor.role === 'REVIEWER'" @audit="openAudit" />
+        <AuditView v-else :key="auditRequest" :api="api" :initial-request-id="auditRequest" />
       </main>
     </div>
   </div>
