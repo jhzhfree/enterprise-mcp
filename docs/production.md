@@ -92,7 +92,7 @@ ERP 接入使用 HTTPS 授权码、S256 PKCE、`client_secret_post` 换证、`re
 
 员工从 **企业助手 → 采购申请 → 个人 ERP 授权** 前往 ERP 授权。回跳后 Octop 按登录员工换取工作负载凭据，连接网关的同一 Modern 服务。网关校验一次性的回跳状态、PKCE、服务、员工及账号，并加密保存令牌。最接近到期的一次实际工具调用会在许可期限内自动续期，同一份审批可继续办理。员工授权的有效期限受 ERP 刷新授权和审核人员设定的委托期限共同约束。重新授权会产生新的版本，旧审批需重新提交。
 
-服务端调用 `POST /mcp/{tenant}/{service}/modern/employee-delegation` 时使用对应 Modern MCP 端点的令牌受众。请求包含已授权的 `tool` 和 `action`，支持 `STATUS`、`START`、`COMPLETE` 和 `REVOKE`。仅 `COMPLETE` 传入回跳的 `state` 和 `code`。响应仅包含授权状态、账号和相应的过期时间、授权地址或 ERP 撤销确认结果。每次发布时应先部署网关，再部署 Octop 的授权入口。
+服务端调用 `POST /mcp/{tenant}/{service}/modern/employee-delegation` 时使用对应 Modern MCP 端点的令牌受众。请求包含已授权的 `tool` 和 `action`，支持 `STATUS`、`START`、`COMPLETE` 和 `REVOKE`。仅 `COMPLETE` 传入回跳的 `state` 和 `code`。响应仅包含授权状态、账号和相应的过期时间、授权地址或 ERP 撤销确认结果。启用 Octop 自助授权入口前，网关须已提供该接口。
 
 员工撤销授权时，网关在同一数据库事务中停用本地凭据并创建 ERP 撤权任务。审核人员撤销或替换已有的个人账号委托时也会创建任务。审批提交会重新检查授权，执行前撤销的审批需要重新发起。已经发送到 ERP 的写入按回执对账。
 
@@ -103,6 +103,10 @@ ERP 接入使用 HTTPS 授权码、S256 PKCE、`client_secret_post` 换证、`re
 ### 实时复核员工工作负载
 
 在 Octop 启用企业微信通讯录权限核验，为每位员工登记其本人拥有的智能体工作负载。生成一个独立的 base64url 编码 32 字节随机秘密，通过 Octop 的 `OCTOP_WORKLOAD_STATUS_SECRET_FILE` 挂载，并在 enterprise-mcp 中将对应秘密注入 `EMP_WORKLOAD_STATUS_OCTOP`。在该 Octop 签发方的 `EMP_OAUTH_CONFIG_FILE` 条目中加入 `"workloadStatusSecretEnv": "EMP_WORKLOAD_STATUS_OCTOP"`。网关通过受信 HTTPS 访问同一签发方下的 `/v1/workloads/{clientId}/policy`。按原有方式分配工作负载客户端白名单和 MCP 受众。
+
+员工离开目录、被禁用或其客户端被吊销时，实时身份检查会拒绝后续业务调用。网关在后台使用同一身份服务的 `/v1/workloads/{clientId}/revocation-state` 核对仍持有 ERP 凭据的委托。明确撤权、工作负载版本变化或本地委托到期都会触发本地凭据清除和 ERP 撤权任务。目录过期、HTTP 错误和旧版身份服务的返回只会留待再次核验。重新入职或启用后，工作负载版本变化的委托须由审核人员重新授权，再由员工完成 ERP 授权。旧版本审批仍按原授权版本校验。
+
+上线时先升级 Octop，使身份服务提供撤权确认接口，再升级网关并应用 V13 迁移。网关会继续核对升级前已保存的员工 ERP 委托。整理客户端白名单时，先在 Octop 吊销客户端并等待撤权完成，再移除白名单条目。可以通过 `EMPLOYEE_OAUTH_POLICY_REVOKE` 审计查询撤权原因，并按请求编号跟踪后续的 `EMPLOYEE_OAUTH_ERP_REVOKE` 处理结果。
 
 网关从 Octop 实时取得启用状态和目录版本，既验证新令牌也验证尚在有效期内的令牌。企业微信目录同步确认成员停用或移除后，网关拒绝该成员的 MCP 调用，亦拒绝批准或执行其尚未执行的员工委托写入。目录失去时效或状态服务超时会阻止受影响的调用。其他签发方可继续沿用现有 JWT 配置。
 

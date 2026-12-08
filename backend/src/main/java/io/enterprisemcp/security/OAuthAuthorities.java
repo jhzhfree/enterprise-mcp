@@ -98,6 +98,15 @@ public class OAuthAuthorities {
                 ? authority.workloadState(clientId) : new WorkloadState(false, null);
     }
 
+    public WorkloadState workloadRevocationState(String tenant, String issuer, String clientId) {
+        Authority authority = find(issuer);
+        if (authority == null || !authority.tenant().equals(tenant) || !authority.allowedClient(clientId)
+                || !authority.requiresWorkloadStatus() || !clientId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,199}")) {
+            throw workloadStatusUnavailable();
+        }
+        return authority.readWorkloadState(clientId, "/revocation-state");
+    }
+
     final class Authority {
         private final Definition definition;
         private final URI jwksUri;
@@ -152,8 +161,12 @@ public class OAuthAuthorities {
             if (!clientId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,199}")) {
                 return new WorkloadState(false, null);
             }
+            return readWorkloadState(clientId, "/policy");
+        }
+
+        private WorkloadState readWorkloadState(String clientId, String path) {
             try {
-                var endpoint = URI.create(issuer() + "/v1/workloads/" + clientId + "/policy");
+                var endpoint = URI.create(issuer() + "/v1/workloads/" + clientId + path);
                 var request = (HttpsURLConnection) endpoint.toURL().openConnection();
                 request.setInstanceFollowRedirects(false);
                 request.setConnectTimeout(1500);

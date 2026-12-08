@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.enterprisemcp.config.JsonSupport;
 import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.Models.Actor;
 import io.enterprisemcp.domain.Models.RequestContext;
 import io.enterprisemcp.domain.Models.Role;
 import io.enterprisemcp.domain.Models.WorkloadPrincipal;
@@ -146,7 +147,7 @@ public class EmployeeAccounts {
                         UPDATE emp_employee_execution_account SET id=?,issuer=?,client_id=?,account=?,credential_ref=?,
                         connection_binding=?,workload_generation=?,assets=?,expires_at=?,oauth_tokens=NULL,oauth_provider_hash=NULL,
                         oauth_ended=NULL,oauth_access_expires_at=NULL,oauth_renew_after=NULL,oauth_refresh_expires_at=NULL,
-                        oauth_state_hash=NULL,oauth_challenge=NULL,oauth_state_expires_at=NULL
+                        oauth_state_hash=NULL,oauth_challenge=NULL,oauth_state_expires_at=NULL,oauth_policy_check_at=NULL
                         WHERE tenant=? AND connection_key=? AND subject=?
                         """, values);
             }
@@ -341,6 +342,18 @@ public class EmployeeAccounts {
         }
     }
 
+    @Transactional
+    public void revokeInvalidated(String tenant, String connection, String subject, String grant, String reason) {
+        Stored row = find(tenant, connection, subject, true);
+        if (row == null || !row.grant().id().equals(grant) || row.consent().tokens() == null) {
+            return;
+        }
+        var request = new RequestContext(new Actor(tenant, subject, subject, Role.AGENT), UUID.randomUUID().toString());
+        clearTokens(tenant, connection, subject, "REVOKED");
+        queueRevocation(request, connection, subject, row);
+        store.audit(request, null, null, "EMPLOYEE_OAUTH_POLICY_REVOKE", connection + "/" + subject, reason, 0);
+    }
+
     private boolean revocationPending(RequestContext request, String connection, Stored row) {
         return revocations.pending(request.actor().tenant(), connection, request.actor().subject(), row.grant().account());
     }
@@ -400,9 +413,11 @@ public class EmployeeAccounts {
         jdbc.update("""
                 UPDATE emp_employee_execution_account SET id=?,credential_ref=NULL,oauth_tokens=?,oauth_provider_hash=?,
                 oauth_ended=NULL,oauth_access_expires_at=?,oauth_renew_after=?,oauth_refresh_expires_at=?,
-                oauth_state_hash=NULL,oauth_challenge=NULL,oauth_state_expires_at=NULL WHERE tenant=? AND connection_key=? AND subject=?
+                oauth_state_hash=NULL,oauth_challenge=NULL,oauth_state_expires_at=NULL,
+                oauth_policy_check_at=COALESCE(oauth_policy_check_at,?)
+                WHERE tenant=? AND connection_key=? AND subject=?
                 """, id, sealed, provider.binding, timestamp(accessExpires), timestamp(accessExpires.minusSeconds(renewEarly)),
-                timestamp(refreshLimit), tenant, connection, request.actor().subject());
+                timestamp(refreshLimit), timestamp(requestedAt), tenant, connection, request.actor().subject());
         store.audit(request, null, null, initial ? "EMPLOYEE_OAUTH_CONSENT" : "EMPLOYEE_OAUTH_RENEW",
                 connection + "/" + request.actor().subject(), "OK", 0);
         return accessExpires;
@@ -410,12 +425,17 @@ public class EmployeeAccounts {
 
     private void clearTokens(RequestContext request, String connection, String ended, boolean revoke) {
         String subject = request.actor().subject();
+        clearTokens(request.actor().tenant(), connection, subject, ended);
+        store.audit(request, null, null, revoke ? "EMPLOYEE_OAUTH_REVOKE" : "EMPLOYEE_OAUTH_EXPIRE", connection + "/" + subject, "OK", 0);
+    }
+
+    private void clearTokens(String tenant, String connection, String subject, String ended) {
         jdbc.update("""
                 UPDATE emp_employee_execution_account SET oauth_tokens=NULL,oauth_provider_hash=NULL,oauth_ended=?,
                 oauth_access_expires_at=NULL,oauth_renew_after=NULL,oauth_refresh_expires_at=NULL,
-                oauth_state_hash=NULL,oauth_challenge=NULL,oauth_state_expires_at=NULL WHERE tenant=? AND connection_key=? AND subject=?
-                """, ended, request.actor().tenant(), connection, subject);
-        store.audit(request, null, null, revoke ? "EMPLOYEE_OAUTH_REVOKE" : "EMPLOYEE_OAUTH_EXPIRE", connection + "/" + subject, "OK", 0);
+                oauth_state_hash=NULL,oauth_challenge=NULL,oauth_state_expires_at=NULL,oauth_policy_check_at=NULL
+                WHERE tenant=? AND connection_key=? AND subject=?
+                """, ended, tenant, connection, subject);
     }
 
     private JsonNode open(String tenant, String connection, Stored row, String purpose, byte[] value) {

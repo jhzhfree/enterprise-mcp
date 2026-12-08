@@ -46,6 +46,7 @@ class EmployeeConsentTest {
     @Autowired PublisherAdmin publisher;
     @Autowired JdbcTemplate jdbc;
     @Autowired EmployeeOAuthRevocations revocations;
+    @Autowired EmployeeOAuthPolicyReconciler policy;
 
     @DynamicPropertySource
     static void fixtures(DynamicPropertyRegistry properties) {
@@ -54,6 +55,7 @@ class EmployeeConsentTest {
         properties.add("EMP_WRITE_DATA_KEY", () -> Credentials.base64(new byte[32]));
         properties.add("EMP_ENABLE_WRITES", () -> true);
         properties.add("EMP_EMPLOYEE_OAUTH_REVOCATION_POLL_MS", () -> 3600000);
+        properties.add("EMP_EMPLOYEE_OAUTH_POLICY_POLL_MS", () -> 3600000);
     }
 
     @Test
@@ -168,10 +170,50 @@ class EmployeeConsentTest {
         assertThat(jdbc.queryForMap("SELECT state, refresh_token FROM emp_employee_oauth_revocation WHERE grant_id=?",
                 replacement)).containsEntry("state", "ATTENTION").containsEntry("refresh_token", null);
         complete(employee, begin(employee));
+
+        String observed = accounts.get(TENANT, CONNECTION, subject).id();
+        when(authorities.workloadRevocationState(TENANT, ISSUER, subject))
+                .thenThrow(new Problem(503, "WORKLOAD_STATUS_UNAVAILABLE", "Temporary directory outage"))
+                .thenReturn(new OAuthAuthorities.WorkloadState(true, GENERATION))
+                .thenReturn(new OAuthAuthorities.WorkloadState(true, "b".repeat(64)));
+        policy.processDue();
+        assertThat(status(employee).state()).isEqualTo("ACTIVE");
+        makePolicyDue(observed);
+        policy.processDue();
+        assertThat(status(employee).state()).isEqualTo("ACTIVE");
+        accounts.revokeInvalidated(TENANT, CONNECTION, subject, replacement, "WORKLOAD_REVOKED");
+        assertThat(status(employee).state()).isEqualTo("ACTIVE");
+        makePolicyDue(observed);
+        CompletableFuture.allOf(CompletableFuture.runAsync(policy::processDue),
+                CompletableFuture.runAsync(policy::processDue)).join();
+        verify(authorities, times(3)).workloadRevocationState(TENANT, ISSUER, subject);
+        assertThat(status(employee).providerRevocation()).isEqualTo("PENDING");
+        assertThatThrownBy(() -> accounts.resolve(employee, CONNECTION, "CC-OPS", false)).isInstanceOf(Problem.class);
+        assertThat(jdbc.queryForList("""
+                SELECT result FROM emp_audit WHERE tenant=? AND subject=? AND action='EMPLOYEE_OAUTH_POLICY_REVOKE'
+                """, String.class, TENANT, subject)).containsExactly("GENERATION_CHANGED");
+        revocations.processDue();
+        assertThat(status(employee).providerRevocation()).isEqualTo("CONFIRMED");
+
+        complete(employee, begin(employee));
+        jdbc.update("UPDATE emp_employee_execution_account SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE subject=?",
+                subject);
+        policy.processDue();
+        verify(authorities, times(3)).workloadRevocationState(TENANT, ISSUER, subject);
+        assertThat(status(employee).state()).isEqualTo("BLOCKED");
+        assertThat(jdbc.queryForList("""
+                SELECT result FROM emp_audit WHERE tenant=? AND subject=? AND action='EMPLOYEE_OAUTH_POLICY_REVOKE' ORDER BY id
+                """, String.class, TENANT, subject)).containsExactly("GENERATION_CHANGED", "GRANT_EXPIRED");
+        revocations.processDue();
     }
 
     private void makeDue(String grant) {
         jdbc.update("UPDATE emp_employee_oauth_revocation SET next_attempt_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE grant_id=?",
+                grant);
+    }
+
+    private void makePolicyDue(String grant) {
+        jdbc.update("UPDATE emp_employee_execution_account SET oauth_policy_check_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=?",
                 grant);
     }
 
