@@ -10,6 +10,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import org.springframework.stereotype.Component;
 
@@ -62,12 +63,13 @@ public class McpRuntime {
                     .filter(capability -> capability.kind() == kind && permissions(view, capability).discover())
                     .sorted(Comparator.comparing(Capability::key))
                     .toList();
-            int offset = cursors.decode(view, kind, cursor);
+            List<String> keys = visible.stream().map(Capability::key).toList();
+            int offset = cursors.decode(view, kind, keys, cursor);
             if (offset > visible.size()) {
                 throw new Problem(422, "INVALID_CURSOR", "The discovery cursor is invalid or stale. Restart discovery.");
             }
             int end = Math.min(visible.size(), offset + PAGE_SIZE);
-            String next = end < visible.size() ? cursors.encode(view, kind, end) : null;
+            String next = end < visible.size() ? cursors.encode(view, kind, keys, end) : null;
             audit(view, "MCP_LIST", kind.name(), "OK", start);
             return new Page<>(visible.subList(offset, end), next);
         } catch (Problem e) {
@@ -79,6 +81,7 @@ public class McpRuntime {
     public JsonNode call(View view, String name, JsonNode arguments) {
         long start = System.nanoTime();
         String target = "";
+        String connection = null;
         try {
             Tool tool = (Tool) resolve(view, Kind.TOOL, name);
             Scope scope = requireUse(view, tool);
@@ -86,6 +89,7 @@ public class McpRuntime {
             JsonNode normalized = Contracts.normalize(tool.inputSchema(), arguments);
             requireAsset(scope, normalized.path("asset_id").textValue());
             var operation = catalog.find(view.tenant(), tool.operation());
+            connection = operation.connectionKey();
             JsonNode result;
             if (operation.definition().writes()) {
                 if (!scope.maySubmitWrite()) {
@@ -97,9 +101,11 @@ public class McpRuntime {
                 result = rest.execute(operation, view.actor(), normalized, tool.outputSchema());
             }
             audit(view, "MCP_CALL", target, "OK", start);
+            auditConnection(view, connection, "OK", start);
             return result;
         } catch (Problem e) {
             audit(view, "MCP_CALL", target, e.code(), start);
+            auditConnection(view, connection, e.code(), start);
             throw e;
         }
     }
@@ -107,6 +113,7 @@ public class McpRuntime {
     public ResourceValue read(View view, String uri) {
         long start = System.nanoTime();
         String target = "";
+        String connection = null;
         try {
             if (uri.startsWith(WRITE_STATUS_URI)) {
                 target = "write-request-status";
@@ -128,9 +135,12 @@ public class McpRuntime {
                         requireAsset(requireUse(view, template), asset);
                         target = template.key();
                         audit(view, "MCP_READ", target, "STARTED", start);
-                        JsonNode result = rest.execute(catalog.find(view.tenant(), template.operation()), view.actor(),
+                        var operation = catalog.find(view.tenant(), template.operation());
+                        connection = operation.connectionKey();
+                        JsonNode result = rest.execute(operation, view.actor(),
                                 CapabilityContracts.assetArguments(asset), template.outputSchema());
                         audit(view, "MCP_READ", target, "OK", start);
+                        auditConnection(view, connection, "OK", start);
                         return new ResourceValue(uri, "application/json", result.toString());
                     }
                 }
@@ -138,6 +148,7 @@ public class McpRuntime {
             throw Problem.unavailable();
         } catch (Problem e) {
             audit(view, "MCP_READ", target, e.code(), start);
+            auditConnection(view, connection, e.code(), start);
             throw e;
         }
     }
@@ -148,8 +159,10 @@ public class McpRuntime {
 
     private JsonNode writeReceiptSchema(View view, WriteRequest request, String asset) {
         Tool tool = (Tool) resolve(view, Kind.TOOL, request.tool());
-        Scope scope = requireUse(view, tool);
-        return scope.maySubmitWrite() && scope.permitsAsset(asset)
+        Scope scope = view.scopes().get(new CapabilityRef(Kind.TOOL, tool.key()));
+        return scope != null && scope.use() && scope.maySubmitWrite() && scope.permitsAsset(asset)
+                && contracts.bindingAvailable(view.tenant(), view.frozen().manifest(), tool)
+                && Objects.equals(request.connectionKey(), contracts.connectionKey(view.tenant(), tool))
                 && request.operation().equals(tool.operation()) && contracts.writes(view.tenant(), tool)
                 ? tool.outputSchema() : null;
     }
@@ -200,6 +213,12 @@ public class McpRuntime {
         store.audit(view.request(), view.slug(), view.releaseId(), action, target, result, TimeUnit.NANOSECONDS.toMillis(elapsed));
         if (!"STARTED".equals(result)) {
             meters.timer("emp.mcp.actions", "action", action, "result", result).record(elapsed, TimeUnit.NANOSECONDS);
+        }
+    }
+
+    private void auditConnection(View view, String connection, String result, long start) {
+        if (connection != null) {
+            audit(view, "MCP_CONNECTION", connection, result, start);
         }
     }
 }

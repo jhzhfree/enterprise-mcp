@@ -25,11 +25,13 @@ public class CapabilityContracts {
     private final OperationCatalog catalog;
     private final RestExecutor rest;
     private final JsonSupport json;
+    private final BusinessConnections connections;
 
-    public CapabilityContracts(OperationCatalog catalog, RestExecutor rest, JsonSupport json) {
+    public CapabilityContracts(OperationCatalog catalog, RestExecutor rest, JsonSupport json, BusinessConnections connections) {
         this.catalog = catalog;
         this.rest = rest;
         this.json = json;
+        this.connections = connections;
     }
 
     public Manifest freeze(String tenant, Draft draft) {
@@ -103,10 +105,26 @@ public class CapabilityContracts {
     }
 
     public boolean operationAvailable(String tenant, Manifest manifest, Capability capability) {
+        if (!bindingAvailable(tenant, manifest, capability)) {
+            return false;
+        }
+        String connection = connectionKey(tenant, capability);
+        return connection == null || connections.state(tenant, connection, false).enabled();
+    }
+
+    boolean bindingAvailable(String tenant, Manifest manifest, Capability capability) {
         return switch (capability) {
             case Tool tool -> catalog.matches(tenant, tool.operation(), manifest.operationFingerprints().get(tool.operation()));
             case Template template -> catalog.matches(tenant, template.operation(), manifest.operationFingerprints().get(template.operation()));
             default -> true;
+        };
+    }
+
+    String connectionKey(String tenant, Capability capability) {
+        return switch (capability) {
+            case Tool tool -> catalog.connectionKey(tenant, tool.operation());
+            case Template template -> catalog.connectionKey(tenant, template.operation());
+            default -> null;
         };
     }
 

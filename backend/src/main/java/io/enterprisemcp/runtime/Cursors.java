@@ -22,13 +22,13 @@ class Cursors {
         this.json = json;
     }
 
-    String encode(View view, Kind kind, int index) {
+    String encode(View view, Kind kind, List<String> visible, int index) {
         String payload = Credentials.base64((index + ":" + (Instant.now().getEpochSecond() + 300))
                 .getBytes(StandardCharsets.US_ASCII));
-        return payload + "." + Credentials.base64(signature(view, kind, payload));
+        return payload + "." + Credentials.base64(signature(view, kind, visible, payload));
     }
 
-    int decode(View view, Kind kind, String cursor) {
+    int decode(View view, Kind kind, List<String> visible, String cursor) {
         if (cursor == null) {
             return 0;
         }
@@ -42,7 +42,7 @@ class Cursors {
             }
             var decoder = Base64.getUrlDecoder();
             byte[] actual = decoder.decode(token[1]);
-            if (!MessageDigest.isEqual(actual, signature(view, kind, token[0]))) {
+            if (!MessageDigest.isEqual(actual, signature(view, kind, visible, token[0]))) {
                 throw invalid();
             }
             String[] fields = new String(decoder.decode(token[0]), StandardCharsets.US_ASCII).split(":");
@@ -56,9 +56,9 @@ class Cursors {
         }
     }
 
-    private byte[] signature(View view, Kind kind, String payload) {
+    private byte[] signature(View view, Kind kind, List<String> visible, String payload) {
         return credentials.digest("cursor", json.write(List.of(view.tenant(), view.actor().subject(), view.slug(),
-                view.releaseId(), view.pointer().activationEpoch(), view.pointer().policyEpoch(), kind, payload)));
+                view.releaseId(), view.pointer().activationEpoch(), view.pointer().policyEpoch(), kind, visible, payload)));
     }
 
     private static Problem invalid() {

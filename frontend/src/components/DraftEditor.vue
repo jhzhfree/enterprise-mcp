@@ -144,7 +144,7 @@ async function test() {
             <select v-model="row.cap.operation" required>
               <option disabled value="">选择预登记操作</option>
               <option v-for="operation in operations.filter(op => row.cap.kind === 'TOOL' || !op.approvalRequired)" :key="operation.key"
-                :value="operation.key">{{ operation.title }} · {{ operation.approvalRequired ? '需审批' : '只读' }}</option>
+                :value="operation.key">{{ operation.title }} · {{ operation.approvalRequired ? '需审批' : '只读' }}{{ operation.connection ? ` · ${operation.connection.environment === 'PRODUCTION' ? '生产' : '测试'} · ${operation.connection.key}` : '' }}</option>
             </select>
           </label>
           <template v-if="row.cap.kind === 'TOOL'">

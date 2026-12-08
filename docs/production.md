@@ -53,6 +53,16 @@ docker compose --env-file publisher.env -f deploy/compose.yaml run --rm --no-dep
 
 目标连接器目录加载后，配置开发者可在服务的 **发布管理 → 复验活动版本** 输入新版本号和变更摘要。Publisher 对活动快照重新绑定操作并运行模拟测试，同时保留当前草稿。通过后进入独立审核和激活流程。模拟测试失败时可查看具体能力和错误码。涉及能力输入输出或资产绑定变化时，在草稿中调整能力配置后发布。[接入验收](integration.md#发布前核对版本影响)
 
+### 登记业务系统与连接
+
+`EMP_CONNECTORS_FILE` 支持包含 `systems`、`connections` 和 `operations` 的 JSON 对象。业务系统属于单个租户。每条连接登记系统标识、`TEST` 或 `PRODUCTION` 环境、固定 HTTPS 入口、固定 IPv4 和专用凭据引用。用连接的唯一 `key` 为每条操作填写 `connection` 字段。操作继续声明业务路由、输入输出映射和审批方式。旧数组目录继续可用，已有操作也能直接放入新对象的 `operations` 数组。[ERP 测试与生产示例](examples/erp-environments.connectors.json)
+
+为 ERP 测试、生产分别创建账套和固定服务账号，分配各自的断言密钥与账号凭据。每个 Python 适配器继续使用该环境的独立操作数组，操作键与网关登记一致。发布指纹记录操作目标和账号引用。修改某条连接的环境、目标或账号引用时，使用 `check-connectors` 核对该连接关联的发布，再完成复验、审核和激活。各网关实例应部署同一份目录和对应秘密。绑定操作仍按独立的服务、Agent 和资产授权调用。
+
+审核人员可在 **后端操作 → 业务系统连接** 停用或恢复连接。停用后，MCP 发现隐藏关联能力，新的业务调用被拒绝，同一租户的其他连接继续运行。已进入执行的申请保留原连接和对账入口，尚未执行的申请在状态刷新时显示失效，恢复后使用新申请。控制台和 `GET /api/admin/v1/business-connections` 提供当前连接状态，`PUT /api/admin/v1/business-connections/{key}/state` 使用 `expectedEpoch` 防止覆盖其他审核人的操作。[管理 API 契约](openapi.yaml)
+
+审计按连接标识筛选 `CONNECTION_SUSPEND`、`CONNECTION_ENABLE` 和 `MCP_CONNECTION`。调用事件可通过请求 ID 与服务、工具及审批事件关联。预检仅校验本地配置和秘密绑定，账套、服务账号、真实连通性及幂等执行需要在授权环境验收。
+
 ## 企业身份提供方
 
 `EMP_OAUTH_CONFIG_FILE` 指向仅由部署者维护的 JSON 目录。每个发行方绑定一个租户；令牌必须来自允许的 `clientIds`。
@@ -88,6 +98,7 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 - V1.2.0 的 Flyway V5 为审计表构建请求 ID 和时间索引。升级演练应按实际审计数据量记录索引构建时间和磁盘占用。
 - V1.3.0 的 Flyway V6 为跨服务审批队列创建租户、状态和序号索引。升级前可以用 `EMP_UPGRADE_REF=v1.2.0 ./scripts/verify-release` 演练上一正式版的升级和恢复。
 - Flyway V7 可为测试报告记录来源版本。它保留原有的草稿报告和发布证据。可用 `EMP_UPGRADE_REF=v1.3.0 ./scripts/verify-release` 演练从 V6 迁移、备份恢复及连接器变更后的复验。
+- Flyway V8 增加连接启停状态，并为新申请记录连接标识和启停版本。原有申请沿用旧绑定。所有网关实例升级完成后启用多环境目录和启停操作。
 - 对 MySQL 使用一致性备份，例如由 DBA 使用受控连接执行带 `--single-transaction --no-tablespaces --set-gtid-purged=OFF` 的逻辑导出，附带恢复策略和备份校验。恢复到专用数据库后核对权限、活动版本、审核及审计记录。
 - 灾备恢复先保持写入开关关闭。保留与数据对应的 workflow 加密密钥、Key pepper、连接器配置及可信根。结合外部系统记录复核审批、已经认领的请求及备份时点后的业务副作用，再按运营流程恢复写入。
 - 业务 HTTP 与指标端区分。监控请求成功数、数据源连接池、readiness、`emp_mcp_actions_seconds` 与下游失败码。指标标签只使用系统动作和结果码。审计与写入台账需按组织政策备份、限制访问与归档。

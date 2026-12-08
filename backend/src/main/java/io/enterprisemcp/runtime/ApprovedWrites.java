@@ -23,7 +23,7 @@ class ApprovedWrites {
     }
 
     JsonNode invoke(View view, Operation operation, Tool tool, JsonNode arguments) {
-        var reservation = ledger.reserve(view, tool, arguments);
+        var reservation = ledger.reserve(view, operation, tool, arguments);
         var request = reservation.request();
         if (reservation.previousResult() != null) {
             return reservation.previousResult();

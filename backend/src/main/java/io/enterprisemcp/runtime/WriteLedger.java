@@ -5,6 +5,7 @@ import io.enterprisemcp.config.JsonSupport;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.OperationCatalog.Operation;
 import io.enterprisemcp.runtime.RuntimeSnapshot.View;
 import io.enterprisemcp.runtime.WriteRequest.Outcome;
 import io.enterprisemcp.runtime.WriteRequest.State;
@@ -35,17 +36,22 @@ public class WriteLedger {
     private final WritePayloads payloads;
     private final JsonSupport json;
     private final Clock clock;
+    private final BusinessConnections connections;
+    private final OperationCatalog catalog;
 
-    WriteLedger(WriteRequestStore requests, PublisherStore store, WritePayloads payloads, JsonSupport json, Clock clock) {
+    WriteLedger(WriteRequestStore requests, PublisherStore store, WritePayloads payloads, JsonSupport json, Clock clock,
+                BusinessConnections connections, OperationCatalog catalog) {
         this.requests = requests;
         this.store = store;
         this.payloads = payloads;
         this.json = json;
         this.clock = clock;
+        this.connections = connections;
+        this.catalog = catalog;
     }
 
     @Transactional
-    public Reservation reserve(View view, Tool tool, JsonNode arguments) {
+    public Reservation reserve(View view, Operation operation, Tool tool, JsonNode arguments) {
         payloads.requireEnabled();
         String key = arguments.path("request_key").textValue();
         if (!Checks.uuid(key)) {
@@ -55,16 +61,22 @@ public class WriteLedger {
         if (!store.activeAgent(view.tenant(), view.actor().subject())) {
             throw Problem.unavailable();
         }
+        String connectionKey = operation.connectionKey();
+        var connectionState = connections.state(view.tenant(), connectionKey, true);
+        if (!connectionState.enabled()) {
+            throw Problem.unavailable();
+        }
         String hash = json.hash(arguments);
         var stored = requests.byKey(view.tenant(), view.slug(), view.actor().subject(), key, true);
         if (stored == null) {
-            if (requests.pendingCount(view.tenant(), view.slug(), view.actor().subject()) >= 100) {
+            if (requests.pendingCount(view.tenant(), view.slug(), view.actor().subject(), connectionKey, connectionState.epoch()) >= 100) {
                 throw new Problem(429, "WRITE_QUEUE_LIMIT", "This Agent has too many pending write requests.");
             }
             String id = payloads.operationId(view.tenant(), view.slug(), view.actor().subject(), key);
             requests.insert(view.tenant(), view.slug(), view.actor().subject(), id, tool.key(), tool.operation(), key,
                     view.releaseId(), view.pointer().activationEpoch(), view.pointer().policyEpoch(), hash,
-                    payloads.seal(view.tenant(), view.slug(), id, ARGUMENTS, arguments), clock.instant().plusSeconds(900));
+                    payloads.seal(view.tenant(), view.slug(), id, ARGUMENTS, arguments), clock.instant().plusSeconds(900),
+                    connectionKey, connectionState.epoch());
             WriteRequest created = requests.get(view.tenant(), view.slug(), id, false).request();
             audit(view.request(), view.slug(), created, "WRITE_REQUEST", "PENDING");
             return new Reservation(created, null, null);
@@ -74,6 +86,11 @@ public class WriteLedger {
             throw new Problem(409, "WRITE_KEY_CONFLICT", "The request key belongs to a different write request.");
         }
         requireCurrent(request, view.pointer());
+        if (!Objects.equals(request.connectionKey(), connectionKey)
+                || ((request.state() == State.PENDING || request.state() == State.APPROVED)
+                        && !sameConnectionEpoch(request, connectionState))) {
+            throw stale();
+        }
         if (request.state() == State.APPROVED) {
             JsonNode approved = payloads.open(view.tenant(), view.slug(), request.id(), ARGUMENTS, stored.arguments());
             if (!hash.equals(json.hash(approved))) {
@@ -109,7 +126,8 @@ public class WriteLedger {
         }
         String state = request.state().name();
         if ((request.state() == State.PENDING || request.state() == State.APPROVED)
-                && !matches(request, view.pointer())) {
+                && (!matches(request, view.pointer())
+                        || !sameConnectionEpoch(request, connections.state(view.tenant(), request.connectionKey(), false)))) {
             state = "STALE";
         }
         JsonNode receipt = request.state() == State.SUCCEEDED
@@ -170,6 +188,13 @@ public class WriteLedger {
         }
         if (approve) {
             requireCurrent(request, pointer);
+            if (request.connectionKey() != null) {
+                var manifest = store.frozen(tenant, service, request.releaseId()).manifest();
+                if (!catalog.matches(tenant, request.operation(), manifest.operationFingerprints().get(request.operation()))
+                        || !sameConnectionEpoch(request, connections.state(tenant, request.connectionKey(), true))) {
+                    throw stale();
+                }
+            }
             if (!store.activeAgent(tenant, request.subject())) {
                 throw Problem.conflict("The submitting Agent is disabled.");
             }
@@ -200,6 +225,10 @@ public class WriteLedger {
                 || request.state() == State.EXECUTING || request.state() == State.UNKNOWN;
     }
 
+    private static boolean sameConnectionEpoch(WriteRequest request, BusinessConnections.State state) {
+        return state.enabled() && request.connectionEpoch() == state.epoch();
+    }
+
     private void audit(RequestContext actor, String service, WriteRequest request, String action, String result) {
         store.audit(actor, service, request.releaseId(), action, request.id(), result, 0);
     }
@@ -222,6 +251,6 @@ public class WriteLedger {
     }
 
     private static Problem stale() {
-        return new Problem(409, "WRITE_REQUEST_STALE", "The service release or its authorization changed.");
+        return new Problem(409, "WRITE_REQUEST_STALE", "The service release, authorization or connection changed.");
     }
 }

@@ -58,6 +58,7 @@ async function apply(route: string, form: object, message: string) {
         <span class="pill" :data-state="writeStateTone(current.request.state)">{{ writeStateNames[current.request.state] }}</span>
       </div>
       <dl class="detail-list"><div><dt>服务标识</dt><dd><code>{{ service }}</code></dd></div>
+        <div v-if="current.request.connectionKey"><dt>业务连接</dt><dd><code>{{ current.request.connectionKey }}</code></dd></div>
         <div><dt>提交主体</dt><dd>{{ current.request.subject }}</dd></div>
         <div><dt>失效时间 (UTC)</dt><dd>{{ timeLabel(current.request.expiresAt) }}</dd></div>
         <div class="full-width"><dt>请求标识</dt><dd><code>{{ current.request.id }}</code></dd></div>

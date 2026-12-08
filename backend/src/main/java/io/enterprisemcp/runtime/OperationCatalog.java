@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.enterprisemcp.config.JsonSupport;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.ConnectionDefinitions.Ref;
 import io.enterprisemcp.security.Credentials;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -47,12 +48,19 @@ public class OperationCatalog {
     }
 
     public record Operation(Definition definition, URI origin, InetAddress address, String fingerprint,
-                            byte[] assertionKey, String serviceCredential) {}
+                            byte[] assertionKey, String serviceCredential, Ref connection) {
+        String connectionKey() { return connection == null ? null : connection.key(); }
+    }
 
     public record OperationView(String key, String title, Set<String> queryArguments, Set<String> outputFields,
-                                boolean approvalRequired, Set<String> bodyArguments) {}
+                                boolean approvalRequired, Set<String> bodyArguments,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) Ref connection) {}
+
+    record ConnectionView(Ref ref, String systemName) {}
 
     private final Map<String, Operation> operations;
+    private final Map<String, ConnectionView> connections;
+    private final Map<String, String> connectionTenants;
     public OperationCatalog(ObjectMapper mapper, JsonSupport json, DemoInventory demo, Environment environment,
                             @Value("${EMP_CONNECTORS_FILE:}") String file,
                             @Value("${EMP_ENABLE_WRITES:false}") boolean writesEnabled) throws IOException {
@@ -65,39 +73,67 @@ public class OperationCatalog {
                 registerDemo(loaded, demo, demo.procurementOperation(), json);
             }
         }
+        Map<String, ConnectionView> declared = new HashMap<>();
+        Map<String, String> owners = new HashMap<>();
         if (!file.isBlank()) {
-            Definition[] definitions;
             try (var input = Files.newInputStream(Path.of(file))) {
-                definitions = mapper.readValue(input, Definition[].class);
+                var definitions = ConnectionDefinitions.read(mapper, mapper.readTree(input));
+                definitions.connections().forEach((key, connection) -> {
+                    var system = definitions.systems().get(connection.tenant() + "/" + connection.system());
+                    declared.put(key, new ConnectionView(connection.ref(), system.name()));
+                    owners.put(key, connection.tenant());
+                });
+                for (JsonNode node : definitions.operations()) {
+                    var row = definitions.row(mapper, node);
+                    Definition definition = row.definition();
+                    if (definition.writes() && !writesEnabled) {
+                        continue;
+                    }
+                    Operation operation = row.check(json).bind(environment::getProperty);
+                    Checks.demand(loaded.putIfAbsent(definition.key(), operation) == null, "Duplicate operation key.");
+                }
             } catch (IOException e) {
                 throw new IOException("Unable to read EMP_CONNECTORS_FILE");
             }
-            Checks.demand(definitions != null && definitions.length <= 100, "Too many registered operations.");
-            for (Definition definition : definitions) {
-                Checks.demand(definition != null, "A registered operation is missing.");
-                if (definition.writes() && !writesEnabled) {
-                    continue;
-                }
-                Operation operation = validate(definition, json).bind(environment::getProperty);
-                Checks.demand(loaded.putIfAbsent(definition.key(), operation) == null, "Duplicate operation key.");
-            }
         }
         operations = Map.copyOf(loaded);
+        connections = Map.copyOf(declared);
+        connectionTenants = Map.copyOf(owners);
     }
 
     private void registerDemo(Map<String, Operation> loaded, DemoInventory demo, Definition definition, JsonSupport json) {
         loaded.put(definition.key(), new Operation(definition, demo.origin(), demo.address(),
-                fingerprint(json, definition), demo.signingKey(), null));
+                fingerprint(json, definition), demo.signingKey(), null, null));
     }
 
     public List<OperationView> visible(String tenant) {
-        return operations.values().stream().map(Operation::definition)
-                .filter(definition -> definition.tenants().contains(tenant))
-                .sorted(Comparator.comparing(Definition::key))
-                .map(definition -> new OperationView(definition.key(), definition.title(),
-                        Set.copyOf(definition.query().values()), Set.copyOf(definition.output().keySet()), definition.writes(),
-                        definition.body() == null ? Set.of() : Set.copyOf(definition.body().values())))
+        return operations.values().stream()
+                .filter(operation -> operation.definition().tenants().contains(tenant))
+                .sorted(Comparator.comparing(operation -> operation.definition().key()))
+                .map(operation -> {
+                    Definition definition = operation.definition();
+                    return new OperationView(definition.key(), definition.title(),
+                            Set.copyOf(definition.query().values()), Set.copyOf(definition.output().keySet()), definition.writes(),
+                            definition.body() == null ? Set.of() : Set.copyOf(definition.body().values()), operation.connection());
+                })
                 .toList();
+    }
+
+    List<ConnectionView> connections(String tenant) {
+        return connections.values().stream().filter(view -> tenant.equals(connectionTenants.get(view.ref().key())))
+                .sorted(Comparator.comparing(view -> view.ref().key())).toList();
+    }
+
+    ConnectionView connection(String tenant, String key) {
+        if (!tenant.equals(connectionTenants.get(key))) {
+            throw Problem.missing();
+        }
+        return connections.get(key);
+    }
+
+    String connectionKey(String tenant, String operationKey) {
+        Operation operation = operationKey == null ? null : operations.get(operationKey);
+        return operation == null || !operation.definition().tenants().contains(tenant) ? null : operation.connectionKey();
     }
 
     public Operation find(String tenant, String key) {
@@ -159,10 +195,10 @@ public class OperationCatalog {
         if (definition.credentialEnv() != null) {
             checkRef(definition.credentialEnv());
         }
-        return new CheckedOperation(definition, origin, address, fingerprint(json, definition));
+        return new CheckedOperation(definition, origin, address, fingerprint(json, definition), null);
     }
 
-    record CheckedOperation(Definition definition, URI origin, InetAddress address, String fingerprint) {
+    record CheckedOperation(Definition definition, URI origin, InetAddress address, String fingerprint, Ref connection) {
         Operation bind(Function<String, String> secrets) {
             String assertionSecret = readRef(secrets, definition.assertionKeyEnv());
             String credential = definition.credentialEnv() == null ? null : readRef(secrets, definition.credentialEnv());
@@ -174,7 +210,7 @@ public class OperationCatalog {
             } catch (IllegalStateException e) {
                 throw Problem.invalid("The operation assertion key must be base64url-encoded and 32 bytes.");
             }
-            return new Operation(definition, origin, address, fingerprint, key, credential);
+            return new Operation(definition, origin, address, fingerprint, key, credential, connection);
         }
     }
 
@@ -225,7 +261,7 @@ public class OperationCatalog {
         }
     }
 
-    private static void checkRef(String ref) {
+    static void checkRef(String ref) {
         Checks.demand(ref != null && ENV.matcher(ref).matches(), "Invalid operation secret reference.");
     }
 

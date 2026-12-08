@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -66,6 +67,17 @@ class PublisherFlowTest {
         registry.add("EMP_MODERN_ENABLED", () -> true);
         registry.add("EMP_ENABLE_WRITES", () -> true);
         registry.add("EMP_WRITE_DATA_KEY", () -> IDP.writeDataKey);
+        registry.add("EMP_CONNECTORS_FILE", () -> Path.of("..", "docs", "examples", "erp-environments.connectors.json").toString());
+        registry.add("EMP_UPSTREAM_ERP_TEST_ASSERTION", () -> fixtureSigningKey((byte) 1));
+        registry.add("EMP_UPSTREAM_ERP_PRODUCTION_ASSERTION", () -> fixtureSigningKey((byte) 2));
+        registry.add("EMP_UPSTREAM_ERP_TEST_CREDENTIAL", () -> "fixture-erp-test");
+        registry.add("EMP_UPSTREAM_ERP_PRODUCTION_CREDENTIAL", () -> "fixture-erp-production");
+    }
+
+    private static String fixtureSigningKey(byte value) {
+        byte[] bytes = new byte[32];
+        Arrays.fill(bytes, value);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
     @LocalServerPort int port;
@@ -984,6 +996,81 @@ class PublisherFlowTest {
         assertThat(demo.procurementCount()).isEqualTo(before + 1);
         assertThat(call(port, "acme", service, employee.secret(), name, args)).isEqualTo(applied);
         assertThat(demo.procurementCount()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void suspendingOneConnectionInvalidatesOnlyItsOutstandingApprovals() throws Exception {
+        String connections = "/business-connections";
+        String testState = connections + "/erp-test/state";
+        var registered = data(auditor, "GET", connections, null, 200);
+        assertThat(registered).hasSize(2);
+        assertThat(registered.toString()).contains("PRODUCTION", "TEST").doesNotContain("CREDENTIAL", "example.internal");
+        assertThat(data(novaReviewer, "GET", connections, null, 200)).isEmpty();
+        var testConnection = registered.valueStream().filter(item -> "erp-test".equals(item.path("key").asText()))
+                .findFirst().orElseThrow();
+        if (!testConnection.path("enabled").asBoolean()) {
+            testConnection = data(reviewer, "PUT", testState,
+                    Map.of("enabled", true, "expectedEpoch", testConnection.path("epoch").longValue()), 200);
+        }
+        long initialEpoch = testConnection.path("epoch").longValue();
+        var pause = Map.of("enabled", false, "expectedEpoch", initialEpoch);
+        data(author, "PUT", testState, pause, 403);
+        data(novaReviewer, "PUT", testState, pause, 404);
+
+        ObjectNode testTool = (ObjectNode) mapper.readTree(Path.of("..", "docs", "examples", "procurement.capability.json").toFile());
+        testTool.put("key", "purchase_test").put("operation", "erp_test_purchase_requisition_create");
+        ObjectNode prodTool = testTool.deepCopy().put("key", "purchase_production")
+                .put("operation", "erp_production_purchase_requisition_create");
+        String service = slug("erp-isolation");
+        setupDraft(author, service, "ERP connection fixture", List.of(testTool, prodTool));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(
+                Map.of("kind", "TOOL", "key", "purchase_test", "discover", true, "use", true,
+                        "allowedAssets", List.of("CC-OPS"), "submitWrite", true),
+                Map.of("kind", "TOOL", "key", "purchase_production", "discover", true, "use", true,
+                        "allowedAssets", List.of("CC-OPS"), "submitWrite", true)));
+        Map<String, Object> args = mapper.convertValue(testTool.path("sampleArguments"),
+                new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        String testKey = args.get("request_key").toString();
+        assertThat(call(port, "acme", service, agent.secret(), "purchase_test", args).toString())
+                .contains("WRITE_APPROVAL_REQUIRED");
+        var pending = writeRows(service).at("/items/0");
+        assertThat(pending.path("connectionKey").asText()).isEqualTo("erp-test");
+        data(reviewer, "POST", MANAGE + service + "/write-requests/" + pending.path("id").asText() + "/decision",
+                reviewWrite(pending), 200);
+        args.put("request_key", UUID.randomUUID().toString());
+        assertThat(call(port, "acme", service, agent.secret(), "purchase_test", args).toString())
+                .contains("WRITE_APPROVAL_REQUIRED");
+        var awaiting = writeRows(service).at("/items/0");
+        String reviewQueue = "/write-queue?queue=REVIEW&service=" + service;
+        assertThat(data(reviewer, "GET", reviewQueue, null, 200).path("items")).hasSize(1);
+
+        assertThat(data(reviewer, "PUT", testState, pause, 200).path("enabled").booleanValue()).isFalse();
+        data(reviewer, "PUT", testState, Map.of("enabled", true, "expectedEpoch", initialEpoch), 409);
+        data(reviewer, "POST", MANAGE + service + "/write-requests/" + awaiting.path("id").asText() + "/decision",
+                reviewWrite(awaiting), 409);
+        assertThat(data(reviewer, "GET", reviewQueue, null, 200).path("items")).isEmpty();
+        assertThat(rpcResult(port, "acme", service, agent.secret(), "tools/list", Map.of()).toString())
+                .contains("purchase_production").doesNotContain("purchase_test");
+        args.put("request_key", testKey);
+        assertThat(call(port, "acme", service, agent.secret(), "purchase_test", args).toString())
+                .contains("CAPABILITY_UNAVAILABLE");
+        assertThat(writeStatus(service, agent, testKey).path("state").asText()).isEqualTo("STALE");
+        args.put("request_key", UUID.randomUUID().toString());
+        assertThat(call(port, "acme", service, agent.secret(), "purchase_production", args).toString())
+                .contains("WRITE_APPROVAL_REQUIRED");
+        assertThat(writeRows(service).at("/items/0/connectionKey").asText()).isEqualTo("erp-production");
+
+        data(reviewer, "PUT", testState, Map.of("enabled", true, "expectedEpoch", initialEpoch + 1), 200);
+        assertThat(data(reviewer, "GET", reviewQueue, null, 200).path("items")).hasSize(1);
+        args.put("request_key", testKey);
+        assertThat(call(port, "acme", service, agent.secret(), "purchase_test", args).toString())
+                .contains("WRITE_REQUEST_STALE");
+        assertThat(writeStatus(service, agent, testKey).path("state").asText()).isEqualTo("STALE");
+        assertThat(data(auditor, "GET", "/audit?target=erp-test", null, 200).toString())
+                .contains("CONNECTION_SUSPEND", "CONNECTION_ENABLE").doesNotContain("erp-production");
+        assertThat(data(auditor, "GET", "/audit?target=erp-production", null, 200).toString()).contains("MCP_CONNECTION");
     }
 
     @Test

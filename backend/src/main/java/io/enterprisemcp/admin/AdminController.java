@@ -7,6 +7,7 @@ import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.ConnectorCatalogReport;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.BusinessConnections;
 import io.enterprisemcp.runtime.OpenApiDrafts;
 import io.enterprisemcp.runtime.OperationCatalog;
 import io.enterprisemcp.security.RequestGuard;
@@ -30,10 +31,11 @@ public class AdminController {
     private final OpenApiDrafts openApiDrafts;
     private final ConnectionProfiles profiles;
     private final ConnectorImpacts connectorImpacts;
+    private final BusinessConnections businessConnections;
 
     public AdminController(PublisherAdmin admin, PublisherStore store, OperationCatalog catalog, OAuthAuthorities authorities,
                            PublicEndpoints endpoints, OpenApiDrafts openApiDrafts, ConnectionProfiles profiles,
-                           ConnectorImpacts connectorImpacts) {
+                           ConnectorImpacts connectorImpacts, BusinessConnections businessConnections) {
         this.admin = admin;
         this.store = store;
         this.catalog = catalog;
@@ -42,6 +44,7 @@ public class AdminController {
         this.openApiDrafts = openApiDrafts;
         this.profiles = profiles;
         this.connectorImpacts = connectorImpacts;
+        this.businessConnections = businessConnections;
     }
 
     record Envelope(Object data, String requestId) {}
@@ -54,6 +57,7 @@ public class AdminController {
     record Activate(String manifestHash, Long expectedEpoch) {}
     record Rollback(String releaseId, Long expectedEpoch, String reason) {}
     record Suspend(Boolean suspended, String reason) {}
+    record ConnectionState(Boolean enabled, Long expectedEpoch) {}
     record CreateAgent(String slug, String name) {}
     record IssueKey(int days) {}
     record AgentStatus(Boolean enabled, String reason) {}
@@ -129,6 +133,16 @@ public class AdminController {
     @GetMapping("/operations")
     Envelope operations(HttpServletRequest request) {
         return answer(request, catalog.visible(tenant(request)));
+    }
+
+    @GetMapping("/business-connections")
+    Envelope businessConnections(HttpServletRequest request) {
+        return answer(request, businessConnections.list(tenant(request)));
+    }
+
+    @PutMapping("/business-connections/{key}/state")
+    Envelope connectionState(HttpServletRequest request, @PathVariable String key, @RequestBody ConnectionState form) {
+        return answer(request, businessConnections.setEnabled(context(request), key, form.enabled(), form.expectedEpoch()));
     }
 
     @PostMapping(value = "/operations/impact", consumes = "application/json")

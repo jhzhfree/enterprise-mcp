@@ -19,7 +19,8 @@ import org.springframework.stereotype.Repository;
 class WriteRequestStore {
     private static final String SUMMARY = """
             seq,id,subject,tool,operation,release_id,activation_epoch,policy_epoch,payload_hash,state,reviewer,
-            review_note,reconciled_by,reconciliation,reconciliation_note,created_at,expires_at,updated_at,started_at
+            review_note,reconciled_by,reconciliation,reconciliation_note,created_at,expires_at,updated_at,started_at,
+            connection_key,connection_epoch
             """;
     private final JdbcTemplate jdbc;
 
@@ -43,7 +44,12 @@ class WriteRequestStore {
             parameters.add(service);
         }
         if (queue == Queue.REVIEW) {
-            sql.append(" AND state='PENDING' AND expires_at>?");
+            sql.append("""
+                     AND state='PENDING' AND expires_at>?
+                     AND NOT EXISTS (SELECT 1 FROM emp_business_connection_state c
+                         WHERE c.tenant=emp_write_request.tenant AND c.connection_key=emp_write_request.connection_key
+                         AND (c.enabled=FALSE OR c.epoch<>emp_write_request.connection_epoch))
+                    """);
             parameters.add(LocalDateTime.ofInstant(asOf, ZoneOffset.UTC));
         } else {
             sql.append(" AND state IN ('UNKNOWN','EXECUTING') AND (state='UNKNOWN' OR started_at<=?)");
@@ -71,22 +77,24 @@ class WriteRequestStore {
                 """ + (lock ? " FOR UPDATE" : ""), this::stored, tenant, service, subject, key));
     }
 
-    int pendingCount(String tenant, String service, String subject) {
+    int pendingCount(String tenant, String service, String subject, String connectionKey, long connectionEpoch) {
         Integer result = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM emp_write_request WHERE tenant=? AND service=? AND subject=?
+                AND connection_key <=> ? AND connection_epoch=?
                 AND state IN ('PENDING','APPROVED') AND expires_at > UTC_TIMESTAMP(6)
-                """, Integer.class, tenant, service, subject);
+                """, Integer.class, tenant, service, subject, connectionKey, connectionEpoch);
         return result == null ? 0 : result;
     }
 
     void insert(String tenant, String service, String subject, String id, String tool, String operation, String key,
-                String release, long activationEpoch, long policyEpoch, String hash, byte[] arguments, Instant expires) {
+                String release, long activationEpoch, long policyEpoch, String hash, byte[] arguments, Instant expires,
+                String connectionKey, long connectionEpoch) {
         jdbc.update("""
                 INSERT INTO emp_write_request(tenant,service,subject,id,tool,operation,idempotency_key,release_id,
-                activation_epoch,policy_epoch,payload_hash,arguments_encrypted,expires_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                activation_epoch,policy_epoch,payload_hash,arguments_encrypted,expires_at,connection_key,connection_epoch)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, tenant, service, subject, id, tool, operation, key, release, activationEpoch, policyEpoch, hash,
-                arguments, LocalDateTime.ofInstant(expires, ZoneOffset.UTC));
+                arguments, LocalDateTime.ofInstant(expires, ZoneOffset.UTC), connectionKey, connectionEpoch);
     }
 
     void begin(String tenant, String service, String id) {
@@ -129,7 +137,8 @@ class WriteRequestStore {
                 rs.getLong("policy_epoch"), rs.getString("payload_hash"), State.valueOf(rs.getString("state")),
                 rs.getString("reviewer"), rs.getString("review_note"), rs.getString("reconciled_by"),
                 outcome == null ? null : Outcome.valueOf(outcome), rs.getString("reconciliation_note"), time(rs, "created_at"),
-                time(rs, "expires_at"), time(rs, "updated_at"), time(rs, "started_at"));
+                time(rs, "expires_at"), time(rs, "updated_at"), time(rs, "started_at"),
+                rs.getString("connection_key"), rs.getLong("connection_epoch"));
     }
 
     private static Instant time(ResultSet rs, String column) throws SQLException {

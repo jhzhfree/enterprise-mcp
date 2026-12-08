@@ -137,6 +137,19 @@ export interface Operation {
   outputFields: string[]
   approvalRequired: boolean
   bodyArguments: string[]
+  connection?: BusinessConnectionRef
+}
+
+export interface BusinessConnectionRef {
+  key: string
+  system: string
+  environment: 'TEST' | 'PRODUCTION'
+}
+
+export interface BusinessConnection extends BusinessConnectionRef {
+  systemName: string
+  enabled: boolean
+  epoch: number
 }
 
 export interface Scope {
@@ -199,6 +212,8 @@ export interface WriteRequest {
   subject: string
   tool: string
   operation: string
+  connectionKey: string | null
+  connectionEpoch: number
   releaseId: string
   activationEpoch: number
   policyEpoch: number

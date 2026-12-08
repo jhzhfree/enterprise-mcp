@@ -408,7 +408,7 @@ paths:
           format: uuid
   /operations:
     get:
-      summary: 查看可绑定的只读操作
+      summary: 查看可绑定的业务操作
       description: 权限：本租户管理身份。
       responses:
         '200':
@@ -431,6 +431,71 @@ paths:
         '401':
           $ref: '#/components/responses/Problem'
         '403':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /business-connections:
+    get:
+      summary: 查看本租户业务连接及运行状态
+      responses:
+        '200':
+          description: 返回系统、环境、连接标识和当前启停版本。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BusinessConnection'
+                  requestId:
+                    type: string
+                    format: uuid
+        default:
+          $ref: '#/components/responses/Problem'
+  /business-connections/{key}/state:
+    put:
+      summary: 启用或停用本租户的业务连接
+      description: 审核角色提交期望版本。状态变更会使该连接的未执行审批失效，并记录审计事件。
+      parameters:
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled, expectedEpoch]
+              properties:
+                enabled:
+                  type: boolean
+                expectedEpoch:
+                  type: integer
+                  format: int64
+                  minimum: 0
+      responses:
+        '200':
+          description: 返回更新后的本租户连接状态。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/BusinessConnection'
+                  requestId:
+                    type: string
+                    format: uuid
+        '409':
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
@@ -1982,6 +2047,8 @@ components:
           type: array
           items:
             type: string
+        connection:
+          $ref: '#/components/schemas/BusinessConnectionRef'
       required:
       - key
       - title
@@ -1989,6 +2056,31 @@ components:
       - outputFields
       - approvalRequired
       - bodyArguments
+    BusinessConnectionRef:
+      type: object
+      required: [key, system, environment]
+      properties:
+        key:
+          type: string
+        system:
+          type: string
+        environment:
+          type: string
+          enum: [TEST, PRODUCTION]
+    BusinessConnection:
+      allOf:
+      - $ref: '#/components/schemas/BusinessConnectionRef'
+      - type: object
+        required: [systemName, enabled, epoch]
+        properties:
+          systemName:
+            type: string
+          enabled:
+            type: boolean
+          epoch:
+            type: integer
+            format: int64
+            minimum: 0
     ConnectorCatalogReport:
       type: object
       required: [ok, writesEnabled, operations, issues]
@@ -3044,6 +3136,12 @@ components:
           type: string
         operation:
           type: string
+        connectionKey:
+          type: [string, 'null']
+        connectionEpoch:
+          type: integer
+          format: int64
+          minimum: 0
         releaseId:
           type: string
           format: uuid

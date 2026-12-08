@@ -139,21 +139,26 @@ public final class ConnectorCatalogCheck {
         } catch (IOException e) {
             return fileIssue(input, "CATALOG_UNREADABLE", "The connector catalog could not be read.");
         }
-        if (root == null || !root.isArray() || root.size() > 100) {
-            return fileIssue(input, "INVALID_CATALOG", "Use an array of at most 100 connector definitions.");
+        ConnectionDefinitions.Catalog catalog;
+        try {
+            catalog = ConnectionDefinitions.read(mapper, root);
+        } catch (JsonProcessingException e) {
+            return fileIssue(input, "INVALID_CATALOG", "The business system or connection fields are invalid.");
+        } catch (Problem problem) {
+            return fileIssue(input, "INVALID_CATALOG", problem.getMessage());
         }
 
         List<Entry> operations = new ArrayList<>();
         List<Issue> issues = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        for (int index = 0; index < root.size(); index++) {
-            JsonNode row = root.get(index);
+        for (int index = 0; index < catalog.operations().size(); index++) {
+            JsonNode row = catalog.operations().get(index);
             int entry = index + 1;
             String label = row.path("key").textValue();
             String key = Checks.name(label) ? label : null;
             try {
-                var definition = mapper.treeToValue(row, OperationCatalog.Definition.class);
-                Checks.demand(definition != null, "A registered operation is missing.");
+                var registered = catalog.row(mapper, row);
+                var definition = registered.definition();
                 if (definition.writes() && !writes) {
                     operations.add(new Entry(entry, key, State.DISABLED_WRITE, List.of(), null));
                     continue;
@@ -162,7 +167,7 @@ public final class ConnectorCatalogCheck {
                     issues.add(new Issue(input, entry, key, "DUPLICATE_OPERATION", "Duplicate operation key."));
                     continue;
                 }
-                var checked = OperationCatalog.validate(definition, json);
+                var checked = registered.check(json);
                 if (bindSecrets) {
                     checked.bind(environment::getProperty);
                 }

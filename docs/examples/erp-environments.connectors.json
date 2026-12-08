@@ -1,0 +1,89 @@
+{
+  "systems": [
+    {
+      "key": "erp",
+      "tenant": "acme",
+      "name": "企业 ERP"
+    }
+  ],
+  "connections": [
+    {
+      "key": "erp-test",
+      "tenant": "acme",
+      "system": "erp",
+      "environment": "TEST",
+      "origin": "https://erp-test.example.internal",
+      "pinnedIpv4": "10.42.0.20",
+      "allowPrivate": true,
+      "assertionKeyEnv": "EMP_UPSTREAM_ERP_TEST_ASSERTION",
+      "credentialEnv": "EMP_UPSTREAM_ERP_TEST_CREDENTIAL"
+    },
+    {
+      "key": "erp-production",
+      "tenant": "acme",
+      "system": "erp",
+      "environment": "PRODUCTION",
+      "origin": "https://erp-production.example.internal",
+      "pinnedIpv4": "10.42.0.21",
+      "allowPrivate": true,
+      "assertionKeyEnv": "EMP_UPSTREAM_ERP_PRODUCTION_ASSERTION",
+      "credentialEnv": "EMP_UPSTREAM_ERP_PRODUCTION_CREDENTIAL"
+    }
+  ],
+  "operations": [
+    {
+      "key": "erp_test_purchase_requisition_create",
+      "title": "测试 ERP 创建采购请购单",
+      "path": "/procurement/cost-centers/{asset}/requisitions",
+      "query": {},
+      "output": {
+        "asset_id": "/costCenter",
+        "requisition_id": "/requisitionId",
+        "status": "/status"
+      },
+      "timeoutMs": 5000,
+      "fixture": {
+        "costCenter": "CC-OPS",
+        "requisitionId": "PR-example",
+        "status": "created"
+      },
+      "mode": "APPROVED_WRITE",
+      "body": {
+        "itemCode": "item_code",
+        "quantity": "quantity",
+        "amountMinor": "amount_minor",
+        "currency": "currency",
+        "reason": "reason",
+        "requestedBy": "requested_by"
+      },
+      "connection": "erp-test"
+    },
+    {
+      "key": "erp_production_purchase_requisition_create",
+      "title": "生产 ERP 创建采购请购单",
+      "path": "/procurement/cost-centers/{asset}/requisitions",
+      "query": {},
+      "output": {
+        "asset_id": "/costCenter",
+        "requisition_id": "/requisitionId",
+        "status": "/status"
+      },
+      "timeoutMs": 5000,
+      "fixture": {
+        "costCenter": "CC-OPS",
+        "requisitionId": "PR-example",
+        "status": "created"
+      },
+      "mode": "APPROVED_WRITE",
+      "body": {
+        "itemCode": "item_code",
+        "quantity": "quantity",
+        "amountMinor": "amount_minor",
+        "currency": "currency",
+        "reason": "reason",
+        "requestedBy": "requested_by"
+      },
+      "connection": "erp-production"
+    }
+  ]
+}

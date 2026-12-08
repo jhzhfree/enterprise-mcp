@@ -124,7 +124,7 @@ function openService(slug: string) {
         <ServiceView v-if="current === 'services' && selectedService" :key="selectedService" :slug="selectedService"
           :api="api" :actor="actor" @back="selectedService = ''" />
         <ServicesView v-else-if="current === 'services'" :api="api" :can-write="actor.role === 'AUTHOR'" @open="openService" />
-        <OperationsView v-else-if="current === 'operations'" :api="api" @open="openService" />
+        <OperationsView v-else-if="current === 'operations'" :api="api" :can-manage="actor.role === 'REVIEWER'" @open="openService" />
         <SubjectsView v-else-if="current === 'subjects'" :api="api" :can-write="actor.role === 'AUTHOR'" />
         <WriteQueueView v-else-if="current === 'writeQueue' && actor.role === 'REVIEWER'" :api="api" />
         <AuditView v-else :api="api" />

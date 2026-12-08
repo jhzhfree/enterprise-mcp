@@ -40,7 +40,8 @@ class OpenApiDraftsTest {
                         "properties":{"assetId":{"type":"string"},"label":{"type":"string"}}
                       }}}}}}}}}
                     """);
-            var importer = new OpenApiDrafts(catalog, new CapabilityContracts(catalog, rest, json), mapper, json);
+            var importer = new OpenApiDrafts(catalog,
+                    new CapabilityContracts(catalog, rest, json, org.mockito.Mockito.mock(BusinessConnections.class)), mapper, json);
             var entry = importer.preview("acme", document).getFirst();
             assertThat(entry.issue()).isNull();
             assertThat(entry.tool().sampleArguments().path("include_details").booleanValue()).isTrue();

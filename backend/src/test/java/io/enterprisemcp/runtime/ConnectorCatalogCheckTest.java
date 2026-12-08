@@ -103,6 +103,47 @@ class ConnectorCatalogCheckTest {
     }
 
     @Test
+    void bindsConnectionsAndPreviewsOnlyTheAffectedEnvironment() throws Exception {
+        var path = Path.of("..", "docs", "examples", "erp-environments.connectors.json");
+        var document = (ObjectNode) mapper.readTree(path.toFile());
+        var env = bindings();
+        for (JsonNode connection : document.path("connections")) {
+            env.setProperty(connection.path("assertionKeyEnv").textValue(), KEY);
+            env.setProperty(connection.path("credentialEnv").textValue(), CREDENTIAL);
+        }
+        ((ArrayNode) document.path("operations")).add(sample().get(0));
+        Path baseline = write("baseline.json", document);
+        ((ObjectNode) document.at("/connections/0")).put("pinnedIpv4", "10.42.0.43");
+        Path candidate = write("candidate.json", document);
+        JsonNode report = run(0, env, "--catalog=" + candidate, "--baseline=" + baseline, "--writes=true");
+        assertThat(report.path("changes")).hasSize(1);
+        assertThat(report.at("/changes/0/key").textValue()).isEqualTo("erp_test_purchase_requisition_create");
+        var runtime = new OperationCatalog(mapper, new JsonSupport(mapper), new DemoInventory(mapper, false),
+                env, candidate.toString(), true);
+        for (JsonNode operation : report.path("operations")) {
+            var registered = runtime.find("acme", operation.path("key").textValue());
+            assertThat(registered.fingerprint()).isEqualTo(operation.path("fingerprint").textValue());
+        }
+        assertThat(runtime.find("acme", "erp_test_purchase_requisition_create").connectionKey()).isEqualTo("erp-test");
+        assertThat(runtime.find("acme", "erp_production_purchase_requisition_create").origin().getHost())
+                .isEqualTo("erp-production.example.internal");
+        assertThat(report.toString()).doesNotContain(CREDENTIAL, KEY);
+
+        ((ObjectNode) document.at("/operations/0")).put("origin", "https://erp-production.example.internal");
+        JsonNode override = run(1, env, "--catalog=" + write("override.json", document), "--writes=true");
+        assertThat(override.at("/issues/0/message").textValue()).contains("cannot override connection fields");
+
+        ((ObjectNode) document.at("/connections/0")).put("tenant", "nova");
+        JsonNode crossTenant = run(1, env, "--catalog=" + write("cross-tenant.json", document), "--writes=true");
+        assertThat(crossTenant.at("/issues/0/message").textValue()).contains("same tenant");
+
+        ((ObjectNode) document.at("/connections/0")).put("tenant", "acme").put("credentialEnv",
+                document.at("/connections/1/credentialEnv").textValue());
+        JsonNode reused = run(1, env, "--catalog=" + write("reused.json", document), "--writes=true");
+        assertThat(reused.at("/issues/0/message").textValue()).contains("dedicated secret references");
+    }
+
+    @Test
     void rejectsDuplicateJsonPropertiesAndInvalidOptionsSafely() throws Exception {
         Path file = temporary.resolve("duplicate.json");
         Files.writeString(file, "[{\"key\":\"read_one\",\"key\":\"read_two\"}]");
