@@ -8,6 +8,7 @@ import io.enterprisemcp.domain.Models.Role;
 import io.enterprisemcp.domain.Models.WorkloadPrincipal;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.security.ExternalIdentities;
+import io.enterprisemcp.security.OAuthAuthorities;
 import io.enterprisemcp.store.PublisherStore;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -31,6 +32,7 @@ public class EmployeeAccounts {
     private final OperationCatalog catalog;
     private final BusinessConnections connections;
     private final ExternalIdentities identities;
+    private final OAuthAuthorities authorities;
     private final PublisherStore store;
     private final JdbcTemplate jdbc;
     private final Environment environment;
@@ -40,7 +42,7 @@ public class EmployeeAccounts {
     public record Grant(String id, String issuer, String clientId, String account, Set<String> assets, Instant expiresAt) {}
     public record Change(String expectedId, String issuer, String clientId, String account, String credentialRef,
                          Set<String> assets, Instant expiresAt) {}
-    private record Stored(Grant grant, String credentialRef, String connectionBinding) {}
+    private record Stored(Grant grant, String credentialRef, String connectionBinding, String workloadGeneration) {}
 
     static final class Execution {
         private final Grant grant;
@@ -57,10 +59,12 @@ public class EmployeeAccounts {
     }
 
     EmployeeAccounts(OperationCatalog catalog, BusinessConnections connections, ExternalIdentities identities,
-                     PublisherStore store, JdbcTemplate jdbc, Environment environment, JsonSupport json, Clock clock) {
+                     OAuthAuthorities authorities, PublisherStore store, JdbcTemplate jdbc, Environment environment,
+                     JsonSupport json, Clock clock) {
         this.catalog = catalog;
         this.connections = connections;
         this.identities = identities;
+        this.authorities = authorities;
         this.store = store;
         this.jdbc = jdbc;
         this.environment = environment;
@@ -102,21 +106,24 @@ public class EmployeeAccounts {
         connections.state(tenant, connection, true);
         Stored current = find(tenant, connection, subject, true);
         requireVersion(current, form.expectedId());
+        var policy = authorities.workloadState(tenant, form.issuer(), form.clientId());
+        Checks.demand(policy.active(), "The employee workload must be active before granting an account.");
         String id = UUID.randomUUID().toString();
         var assets = new TreeSet<>(form.assets());
         try {
-            Object[] values = {id, form.issuer(), form.clientId(), form.account(), ref, registered.binding(),
+            Object[] values = {id, form.issuer(), form.clientId(), form.account(), ref, registered.binding(), policy.generation(),
                     json.write(assets), LocalDateTime.ofInstant(expires, ZoneOffset.UTC), tenant, connection, subject};
             if (current == null) {
                 jdbc.update("""
                         INSERT INTO emp_employee_execution_account
-                        (id,issuer,client_id,account,credential_ref,connection_binding,assets,expires_at,tenant,connection_key,subject)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                        (id,issuer,client_id,account,credential_ref,connection_binding,workload_generation,assets,expires_at,
+                        tenant,connection_key,subject) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                         """, values);
             } else {
                 jdbc.update("""
                         UPDATE emp_employee_execution_account SET id=?,issuer=?,client_id=?,account=?,credential_ref=?,
-                        connection_binding=?,assets=?,expires_at=? WHERE tenant=? AND connection_key=? AND subject=?
+                        connection_binding=?,workload_generation=?,assets=?,expires_at=?
+                        WHERE tenant=? AND connection_key=? AND subject=?
                         """, values);
             }
         } catch (DuplicateKeyException e) {
@@ -145,7 +152,7 @@ public class EmployeeAccounts {
 
     Execution resolve(RequestContext request, String connection, String asset, boolean lock) {
         Stored row = current(request, connection, asset, lock);
-        if (row == null) {
+        if (row == null || (lock && row.workloadGeneration() != null && !currentWorkload(request.actor().tenant(), row))) {
             throw new Problem(403, "EMPLOYEE_DELEGATION_REQUIRED", "A current employee delegation is required for this resource.");
         }
         String token = bearer(row.credentialRef());
@@ -173,7 +180,12 @@ public class EmployeeAccounts {
         }
         Grant grant = row.grant();
         var actor = identities.actor(tenant, grant.issuer(), grant.clientId());
-        return actor != null && actor.subject().equals(write.subject());
+        return actor != null && actor.subject().equals(write.subject()) && currentWorkload(tenant, row);
+    }
+
+    private boolean currentWorkload(String tenant, Stored row) {
+        var state = authorities.workloadState(tenant, row.grant().issuer(), row.grant().clientId());
+        return state.active() && Objects.equals(row.workloadGeneration(), state.generation());
     }
 
     private Stored current(RequestContext request, String connection, String asset, boolean lock) {
@@ -184,7 +196,9 @@ public class EmployeeAccounts {
         String tenant = request.actor().tenant();
         Stored row = find(tenant, connection, request.actor().subject(), lock);
         return active(tenant, connection, row) && principal.issuer().equals(row.grant().issuer())
-                && principal.clientId().equals(row.grant().clientId()) && (asset == null || row.grant().assets().contains(asset))
+                && principal.clientId().equals(row.grant().clientId())
+                && Objects.equals(request.workloadGeneration(), row.workloadGeneration())
+                && (asset == null || row.grant().assets().contains(asset))
                 ? row : null;
     }
 
@@ -202,7 +216,7 @@ public class EmployeeAccounts {
 
     private Stored find(String tenant, String connection, String subject, boolean lock) {
         return jdbc.query("""
-                SELECT id,issuer,client_id,account,credential_ref,connection_binding,assets,expires_at
+                SELECT id,issuer,client_id,account,credential_ref,connection_binding,workload_generation,assets,expires_at
                 FROM emp_employee_execution_account WHERE tenant=? AND connection_key=? AND subject=?
                 """ + (lock ? " FOR UPDATE" : ""), this::map, tenant, connection, subject).stream().findFirst().orElse(null);
     }
@@ -211,7 +225,7 @@ public class EmployeeAccounts {
         return new Stored(new Grant(row.getString("id"), row.getString("issuer"), row.getString("client_id"),
                 row.getString("account"), json.stored(row.getString("assets"), ASSETS),
                 row.getObject("expires_at", LocalDateTime.class).toInstant(ZoneOffset.UTC)),
-                row.getString("credential_ref"), row.getString("connection_binding"));
+                row.getString("credential_ref"), row.getString("connection_binding"), row.getString("workload_generation"));
     }
 
     private static void requireVersion(Stored current, String expectedId) {

@@ -32,9 +32,9 @@ public final class Models {
 
     public record WorkloadPrincipal(String issuer, String clientId) {}
 
-    public record RequestContext(Actor actor, String requestId, WorkloadPrincipal workload) {
+    public record RequestContext(Actor actor, String requestId, WorkloadPrincipal workload, String workloadGeneration) {
         public RequestContext(Actor actor, String requestId) {
-            this(actor, requestId, null);
+            this(actor, requestId, null, null);
         }
     }
     public record Subject(String slug, String name, Role role, boolean enabled) {}

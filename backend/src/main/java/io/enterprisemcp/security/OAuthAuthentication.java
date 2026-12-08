@@ -43,7 +43,7 @@ public class OAuthAuthentication {
         this.clock = clock;
     }
 
-    record Authenticated(Actor actor, WorkloadPrincipal workload) {}
+    record Authenticated(Actor actor, WorkloadPrincipal workload, String workloadGeneration) {}
 
     Authenticated authenticate(String authorization, String proof, String method, String path, McpRoute route) {
         boolean dpop = scheme(authorization, "DPoP ");
@@ -80,7 +80,18 @@ public class OAuthAuthentication {
             }
             WorkloadPrincipal workload = claims.getSubject().equals(claims.getStringClaim("client_id"))
                     ? new WorkloadPrincipal(authority.issuer(), claims.getSubject()) : null;
-            return new Authenticated(actor, workload);
+            String generation = null;
+            if (route != null && authority.requiresWorkloadStatus()) {
+                if (workload == null || !"workload".equals(claims.getStringClaim("subject_type"))) {
+                    throw invalidToken();
+                }
+                var state = authority.workloadState(workload.clientId());
+                if (!state.active() || !state.generation().equals(claims.getStringClaim("workload_generation"))) {
+                    throw invalidToken();
+                }
+                generation = state.generation();
+            }
+            return new Authenticated(actor, workload, generation);
         } catch (ParseException | JOSEException e) {
             throw invalidToken();
         }

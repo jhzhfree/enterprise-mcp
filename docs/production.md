@@ -84,6 +84,14 @@ docker compose --env-file publisher.env -f deploy/compose.yaml run --rm --no-dep
 
 使用 Python 适配器时，在该环境的操作数组为操作配置 `employeeCredentialEnvs`，例如 `{"ERP_ALICE":"EMP_UPSTREAM_DELEGATED_ERP_TEST_ALICE"}`。适配器核对签名中的 `executionAccount` 和对应的 Bearer，再把账号交给业务处理器。直接接入 ERP HTTPS API 时，部署方验收 ERP 自身如何核对个人令牌、资产及写入范围。当前委托由审核人员预配，员工自助授权和自动续期属于后续接入工作。
 
+### 实时复核员工工作负载
+
+在 Octop 启用企业微信通讯录权限核验，为每位员工登记其本人拥有的智能体工作负载。生成一个独立的 base64url 编码 32 字节随机秘密，通过 Octop 的 `OCTOP_WORKLOAD_STATUS_SECRET_FILE` 挂载，并在 enterprise-mcp 中将对应秘密注入 `EMP_WORKLOAD_STATUS_OCTOP`。在该 Octop 签发方的 `EMP_OAUTH_CONFIG_FILE` 条目中加入 `"workloadStatusSecretEnv": "EMP_WORKLOAD_STATUS_OCTOP"`。网关通过受信 HTTPS 访问同一签发方下的 `/v1/workloads/{clientId}/policy`。按原有方式分配工作负载客户端白名单和 MCP 受众。
+
+网关从 Octop 实时取得启用状态和目录版本，既验证新令牌也验证尚在有效期内的令牌。企业微信目录同步确认成员停用或移除后，网关拒绝该成员的 MCP 调用，亦拒绝批准或执行其尚未执行的员工委托写入。目录失去时效或状态服务超时会阻止受影响的调用。其他签发方可继续沿用现有 JWT 配置。
+
+恢复成员后，审核人员以原有委托 ID 重新登记员工账号。新的委托版本只用于新申请。已进入外部执行的操作继续依据原业务账号和请求标识对账。启用实时复核前已登记的员工委托同样需要重新登记，确保委托绑定到当前目录版本。
+
 ## 企业身份提供方
 
 `EMP_OAUTH_CONFIG_FILE` 指向仅由部署者维护的 JSON 目录。每个发行方绑定一个租户；令牌必须来自允许的 `clientIds`。
@@ -121,6 +129,7 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 - Flyway V7 可为测试报告记录来源版本。它保留原有的草稿报告和发布证据。可用 `EMP_UPGRADE_REF=v1.3.0 ./scripts/verify-release` 演练从 V6 迁移、备份恢复及连接器变更后的复验。
 - Flyway V8 增加连接启停状态，并为新申请记录连接标识和启停版本。原有申请沿用旧绑定。所有网关实例升级完成后启用多环境目录和启停操作。
 - Flyway V9 新增员工委托目录和审批账号记录。所有网关实例升级完成后再发布员工委托工具，并按测试账套验证个人凭据和撤权。
+- Flyway V10 为员工委托保存工作负载目录版本。先升级所有参与通讯录同步的 Octop 实例并完成一次同步，验证状态端点后再为相应的网关签发方启用实时复核。
 - 对 MySQL 使用一致性备份，例如由 DBA 使用受控连接执行带 `--single-transaction --no-tablespaces --set-gtid-purged=OFF` 的逻辑导出，附带恢复策略和备份校验。恢复到专用数据库后核对权限、活动版本、审核及审计记录。
 - 灾备恢复先保持写入开关关闭。保留与数据对应的 workflow 加密密钥、Key pepper、连接器配置及可信根。结合外部系统记录复核审批、已经认领的请求及备份时点后的业务副作用，再按运营流程恢复写入。
 - 业务 HTTP 与指标端区分。监控请求成功数、数据源连接池、readiness、`emp_mcp_actions_seconds` 与下游失败码。指标标签只使用系统动作和结果码。审计与写入台账需按组织政策备份、限制访问与归档。

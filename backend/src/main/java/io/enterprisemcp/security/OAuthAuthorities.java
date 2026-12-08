@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Set;
 import javax.net.ssl.HttpsURLConnection;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -33,16 +34,19 @@ public class OAuthAuthorities {
     private static final int KEY_SET_LIMIT = 128 * 1024;
     private final Map<String, Authority> authorities;
     private final Clock clock;
+    private final ObjectMapper mapper;
 
     record Definition(String tenant, String issuer, String jwksUri, String jwksFile, boolean requireDpop,
-                      Set<String> clientIds, Integer maxTokenSeconds) {}
+                      Set<String> clientIds, Integer maxTokenSeconds, String workloadStatusSecretEnv) {}
     public record IssuerProfile(String issuer, boolean requireDpop) {}
+    public record WorkloadState(boolean active, String generation) {}
 
     private record CachedKeys(Map<String, RSAKey> keys, Instant validUntil) {}
 
-    public OAuthAuthorities(ObjectMapper mapper, PublicEndpoints endpoints, Clock clock,
+    public OAuthAuthorities(ObjectMapper mapper, PublicEndpoints endpoints, Clock clock, Environment environment,
                             @Value("${EMP_OAUTH_CONFIG_FILE:}") String file) {
         this.clock = clock;
+        this.mapper = mapper;
         if (file.isBlank()) {
             authorities = Map.of();
             return;
@@ -61,7 +65,7 @@ public class OAuthAuthorities {
         }
         var configured = new LinkedHashMap<String, Authority>();
         for (Definition definition : definitions) {
-            var authority = new Authority(definition);
+            var authority = new Authority(definition, environment);
             if (configured.putIfAbsent(authority.issuer(), authority) != null) {
                 throw new IllegalStateException("Each OAuth issuer must map to one tenant");
             }
@@ -88,14 +92,21 @@ public class OAuthAuthorities {
         Checks.demand(authority != null && authority.tenant().equals(tenant), "The issuer is unavailable for this tenant.");
     }
 
+    public WorkloadState workloadState(String tenant, String issuer, String clientId) {
+        Authority authority = find(issuer);
+        return authority != null && authority.tenant().equals(tenant) && authority.allowedClient(clientId)
+                ? authority.workloadState(clientId) : new WorkloadState(false, null);
+    }
+
     final class Authority {
         private final Definition definition;
         private final URI jwksUri;
         private final Path jwksFile;
         private final int maxTokenSeconds;
+        private final String workloadStatusSecret;
         private volatile CachedKeys cached;
 
-        Authority(Definition definition) {
+        Authority(Definition definition, Environment environment) {
             if (definition == null || !Checks.slug(definition.tenant()) || definition.issuer() == null
                     || definition.issuer().length() > 512 || definition.clientIds() == null
                     || definition.clientIds().isEmpty() || definition.clientIds().size() > 50
@@ -116,6 +127,15 @@ public class OAuthAuthorities {
             if (maxTokenSeconds < 60 || maxTokenSeconds > 3600) {
                 throw new IllegalStateException("OAuth token lifetime must be between 60 and 3600 seconds");
             }
+            String ref = definition.workloadStatusSecretEnv();
+            if (ref != null && (!ref.matches("EMP_WORKLOAD_STATUS_[A-Z0-9_]{1,64}")
+                    || !issuer.getRawPath().endsWith("/identity"))) {
+                throw new IllegalStateException("Workload status requires an Octop identity issuer and a dedicated secret reference");
+            }
+            workloadStatusSecret = ref == null ? null : environment.getProperty(ref);
+            if (ref != null && (workloadStatusSecret == null || !workloadStatusSecret.matches("[A-Za-z0-9_-]{43,128}"))) {
+                throw new IllegalStateException("The workload status secret is unavailable or invalid");
+            }
         }
 
         String tenant() { return definition.tenant(); }
@@ -123,6 +143,49 @@ public class OAuthAuthorities {
         boolean requiresProof() { return definition.requireDpop(); }
         boolean allowedClient(String client) { return client != null && definition.clientIds().contains(client); }
         int maxTokenSeconds() { return maxTokenSeconds; }
+        boolean requiresWorkloadStatus() { return workloadStatusSecret != null; }
+
+        WorkloadState workloadState(String clientId) {
+            if (!requiresWorkloadStatus()) {
+                return new WorkloadState(true, null);
+            }
+            if (!clientId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,199}")) {
+                return new WorkloadState(false, null);
+            }
+            try {
+                var endpoint = URI.create(issuer() + "/v1/workloads/" + clientId + "/policy");
+                var request = (HttpsURLConnection) endpoint.toURL().openConnection();
+                request.setInstanceFollowRedirects(false);
+                request.setConnectTimeout(1500);
+                request.setReadTimeout(1500);
+                request.setRequestProperty("Accept", "application/json");
+                request.setRequestProperty("Authorization", "Bearer " + workloadStatusSecret);
+                try {
+                    if (request.getResponseCode() != 200) {
+                        throw new IOException("Workload policy check rejected");
+                    }
+                    try (var input = request.getInputStream()) {
+                        byte[] bytes = input.readNBytes(1025);
+                        var response = bytes.length <= 1024 ? mapper.readTree(bytes) : null;
+                        if (response != null && response.isObject() && response.path("active").isBoolean()) {
+                            if (response.size() == 1 && !response.path("active").booleanValue()) {
+                                return new WorkloadState(false, null);
+                            }
+                            String generation = response.path("generation").textValue();
+                            if (response.size() == 2 && response.path("active").booleanValue()
+                                    && generation != null && generation.matches("[0-9a-f]{64}")) {
+                                return new WorkloadState(true, generation);
+                            }
+                        }
+                    }
+                } finally {
+                    request.disconnect();
+                }
+            } catch (IOException e) {
+                throw workloadStatusUnavailable();
+            }
+            throw workloadStatusUnavailable();
+        }
 
         RSAKey verificationKey(String keyId) {
             CachedKeys snapshot = cached;
@@ -199,5 +262,9 @@ public class OAuthAuthorities {
 
     static Problem unavailable() {
         return new Problem(503, "IDENTITY_UNAVAILABLE", "The identity provider's signing keys are unavailable.");
+    }
+
+    private static Problem workloadStatusUnavailable() {
+        return new Problem(503, "WORKLOAD_STATUS_UNAVAILABLE", "The identity provider's workload policy is unavailable.");
     }
 }

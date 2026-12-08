@@ -101,13 +101,13 @@ public class RequestGuard extends OncePerRequestFilter {
             if (isKey && (!(mcp ? mcpKeys : adminKeys) || proof != null)) {
                 throw OAuthAuthentication.invalidToken();
             }
-            var authenticated = isKey ? new OAuthAuthentication.Authenticated(credentials.authenticate(authorization), null)
+            var authenticated = isKey ? new OAuthAuthentication.Authenticated(credentials.authenticate(authorization), null, null)
                     : oauth.authenticate(authorization, proof, request.getMethod(), path, route);
             var actor = authenticated.actor();
             if ((mcp && actor.role() != Role.AGENT) || (admin && actor.role() == Role.AGENT)) {
                 throw Problem.forbidden();
             }
-            request.setAttribute(CONTEXT, new RequestContext(actor, requestId, authenticated.workload()));
+            request.setAttribute(CONTEXT, new RequestContext(actor, requestId, authenticated.workload(), authenticated.workloadGeneration()));
             if (request.getContentLengthLong() > MAX_BODY) {
                 throw sizeProblem();
             }
