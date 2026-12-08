@@ -78,7 +78,7 @@ public class RestExecutor {
         if (operation.definition().writes()) {
             throw new IllegalStateException("Write operations must use the approval ledger");
         }
-        return exchange(operation, actor, arguments, outputSchema, new HttpGet(target(operation, arguments)), null);
+        return exchange(operation, actor, arguments, outputSchema, new HttpGet(target(operation, arguments)), null, null);
     }
 
     JsonNode executeApproved(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema, String operationId) {
@@ -86,9 +86,11 @@ public class RestExecutor {
             throw new IllegalStateException("A reserved write request is required");
         }
         HttpPost request = new HttpPost(target(operation, arguments));
-        request.setEntity(new StringEntity(json.write(requestBody(operation, arguments)), ContentType.APPLICATION_JSON));
+        String payload = json.write(requestBody(operation, arguments));
+        request.setEntity(new StringEntity(payload, ContentType.APPLICATION_JSON));
         request.setHeader("Idempotency-Key", operationId);
-        return exchange(operation, actor, arguments, outputSchema, request, operationId);
+        return exchange(operation, actor, arguments, outputSchema, request, operationId,
+                IdentityAssertion.bodyHash(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     JsonNode requestBody(Operation operation, JsonNode arguments) {
@@ -103,10 +105,10 @@ public class RestExecutor {
     }
 
     private JsonNode exchange(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema,
-                              HttpUriRequestBase request, String operationId) {
+                              HttpUriRequestBase request, String operationId, String bodySha256) {
         request.setHeader("Accept", "application/json");
         request.setHeader(IdentityAssertion.HEADER, IdentityAssertion.sign(json, operation.assertionKey(), actor,
-                operation.definition().key(), arguments.get("asset_id").textValue(), operationId));
+                operation.definition().key(), arguments.get("asset_id").textValue(), operationId, bodySha256));
         if (operation.serviceCredential() != null) {
             request.setHeader("Authorization", "Bearer " + operation.serviceCredential());
         }

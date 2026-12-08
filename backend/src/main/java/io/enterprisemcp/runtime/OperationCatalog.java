@@ -62,6 +62,7 @@ public class OperationCatalog {
             registerDemo(loaded, demo, demo.lookupOperation(), json);
             if (writesEnabled) {
                 registerDemo(loaded, demo, demo.writeOperation(), json);
+                registerDemo(loaded, demo, demo.procurementOperation(), json);
             }
         }
         if (!file.isBlank()) {

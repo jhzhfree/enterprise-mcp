@@ -51,6 +51,6 @@ class ApprovedWrites {
     }
 
     private static Problem status(int status, String code, WriteRequest request, String message) {
-        return new Problem(status, code, message + " Request " + request.id() + ".");
+        return new Problem(status, code, message + " Request " + request.id() + ".", request.id());
     }
 }

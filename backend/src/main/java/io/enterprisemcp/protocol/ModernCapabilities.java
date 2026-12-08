@@ -119,7 +119,7 @@ final class ModernCapabilities implements McpFeature {
                     .isError(false).structuredContent(result).build();
         } catch (Problem e) {
             return CallToolResult.builder().addContent(TextContent.builder(e.code() + ": " + e.getMessage()).build())
-                    .isError(true).build();
+                    .isError(true).structuredContent(e.toolStatus()).build();
         }
     }
 

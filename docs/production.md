@@ -94,3 +94,23 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 - V1.0 的标准验收脚本使用隔离数据库和临时证书验证升级、故障拒绝与逻辑恢复。自定义 SLA 及具体外部系统上线由部署团队根据验收结果批准。`./scripts/verify-release` 可用于复测。
 
 [MCP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) · [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068) · [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449) · [连接器字段定义](deployment.md)
+
+## 采购 ERP 写入接入
+
+采购操作使用 `APPROVED_WRITE`。部署者以企业 ERP 测试接口的地址、证书和凭据
+配置采购连接，按已授予的成本中心发布能力。配置示例展示金额分位、数量、物料号、
+员工引用和回执字段的映射。 [采购连接示例](examples/procurement.connectors.json) · [采购发布能力](examples/procurement.capability.json)
+
+ERP 接收方使用服务凭证及签名断言共同核验租户、调用主体、成本中心和操作。
+签名中的 `bodySha256` 是最终 POST 正文字节的 SHA-256 小写十六进制值。
+`operationId` 必须等于 `Idempotency-Key`。ERP 在同一事务内保存幂等键、
+请求摘要和回执，重复请求返回已保存回执，摘要变化则拒绝。
+Python 接收端可复用 `verify_write_assertion`，并在自己的业务层复核成本中心、物料、
+金额和实际执行账号。
+
+MCP 工具错误在 `structuredContent.code` 中给出机器可读状态。
+已有写入记录时还提供 `structuredContent.write_request_id`。原错误文本继续供人工排查。
+执行方使用原请求键恢复已批准写入。结果未知时通过 ERP 台账对账。
+
+`EMP_DEMO=true` 提供仅用于隔离验收的采购服务。生产部署使用企业 ERP 接口配置，
+并使用企业实际审核人、成本中心和受理回执进行验收。

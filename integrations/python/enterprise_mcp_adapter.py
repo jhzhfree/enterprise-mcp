@@ -3,6 +3,7 @@
 import base64
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import hashlib
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
@@ -20,6 +21,7 @@ _FIXED_PATH = re.compile(r"/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?")
 _ASSET_PATH = re.compile(r"/(?:[a-zA-Z0-9_-]+/)*\{asset}(?:/[a-zA-Z0-9_-]+)*")
 _ENV = re.compile(r"EMP_UPSTREAM_[A-Z0-9_]{1,64}")
 _TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{1,4096}")
+_OPERATION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 _KEY = re.compile(r"[A-Za-z0-9_-]{43}=?")
 _MAX_RESPONSE = 128 * 1024
@@ -71,14 +73,15 @@ class _Assertion:
             pass
         return None
 
-    def verify(self, key, audience, asset):
+    def verify(self, key, audience, asset, operation_id=None, body_sha256=None):
         claims = self.claims
         signed = hmac.digest(key, ("upstream:" + self.payload).encode("ascii"), "sha256")
         tenant, subject = claims.get("tenant"), claims.get("subject")
         issued, expires = claims.get("issuedAt"), claims.get("expiresAt")
         now = int(time.time())
         if (hmac.compare_digest(signed, self.mac) and claims.get("audience") == audience
-                and claims.get("asset") == asset and claims.get("operationId") is None
+                and claims.get("asset") == asset and claims.get("operationId") == operation_id
+                and claims.get("bodySha256") == body_sha256
                 and _matches(_SLUG, tenant) and _matches(_SLUG, subject)
                 and type(issued) is int and type(expires) is int
                 and expires - issued == 15 and issued <= now + 2 and now <= expires):
@@ -90,6 +93,18 @@ def verify_read_assertion(assertion: str, asset: str, key: bytes, audience: str)
     """Verify one read assertion when the application already knows its operation and asset."""
     signed = _Assertion.read(assertion)
     return signed.verify(key, audience, asset) if signed and _matches(ASSET, asset) else None
+
+
+def verify_write_assertion(assertion: str, asset: str, key: bytes, audience: str,
+                           idempotency_key: str, body: bytes) -> Caller | None:
+    """Validate the signed operation ID and exact JSON bytes before an ERP write."""
+    if not isinstance(body, bytes) or len(body) > _MAX_RESPONSE:
+        return None
+    if not _matches(_OPERATION_ID, idempotency_key):
+        return None
+    signed = _Assertion.read(assertion)
+    return signed.verify(key, audience, asset, idempotency_key, hashlib.sha256(body).hexdigest()
+                         ) if signed and _matches(ASSET, asset) else None
 
 
 @dataclass(frozen=True)

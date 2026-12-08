@@ -951,6 +951,39 @@ class PublisherFlowTest {
     }
 
     @Test
+    void procurementWritesOnlyAfterIndependentApproval() throws Exception {
+        var path = java.nio.file.Path.of("../docs/examples/procurement.capability.json");
+        if (!java.nio.file.Files.exists(path)) {
+            path = java.nio.file.Path.of("docs/examples/procurement.capability.json");
+        }
+        JsonNode tool = mapper.readTree(path.toFile());
+        String name = tool.path("key").textValue();
+        Map<String, Object> args = mapper.convertValue(tool.get("sampleArguments"),
+                new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        var service = slug("procurement");
+        setupDraft(author, service, "procurement smoke", List.of(tool));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent employee = agent(author);
+        grant(author, service, employee, List.of(Map.of("kind", "TOOL", "key", name,
+                "discover", true, "use", true, "allowedAssets", List.of("CC-OPS"), "submitWrite", true)));
+        int before = demo.procurementCount();
+        JsonNode submitted = call(port, "acme", service, employee.secret(), name, args);
+        assertThat(submitted.at("/structuredContent/code").textValue()).isEqualTo("WRITE_APPROVAL_REQUIRED");
+        JsonNode pending = writeRows(service).at("/items/0");
+        String id = pending.path("id").textValue();
+        assertThat(submitted.at("/structuredContent/write_request_id").textValue()).isEqualTo(id);
+        assertThat(demo.procurementCount()).isEqualTo(before);
+        String decision = MANAGE + service + "/write-requests/" + id + "/decision";
+        request(port, author, "POST", API + decision, reviewWrite(pending), 403);
+        data(reviewer, "POST", decision, reviewWrite(pending), 200);
+        JsonNode applied = call(port, "acme", service, employee.secret(), name, args);
+        assertThat(applied.at("/structuredContent/requisition_id").textValue()).isEqualTo("PR-" + id);
+        assertThat(demo.procurementCount()).isEqualTo(before + 1);
+        assertThat(call(port, "acme", service, employee.secret(), name, args)).isEqualTo(applied);
+        assertThat(demo.procurementCount()).isEqualTo(before + 1);
+    }
+
+    @Test
     void uncertainWriteNeverRetriesAndPolicyChangesInvalidateApproval() throws Exception {
         String service = slug("uncertain");
         setupDraft(author, service, "guide", List.of(writeTool()));

@@ -1,13 +1,21 @@
 package io.enterprisemcp.domain;
 
+import java.util.Map;
+
 public final class Problem extends RuntimeException {
     private final int status;
     private final String code;
+    private final String writeRequestId;
 
     public Problem(int status, String code, String detail) {
+        this(status, code, detail, null);
+    }
+
+    public Problem(int status, String code, String detail, String writeRequestId) {
         super(detail);
         this.status = status;
         this.code = code;
+        this.writeRequestId = writeRequestId;
     }
 
     public int status() {
@@ -16,6 +24,11 @@ public final class Problem extends RuntimeException {
 
     public String code() {
         return code;
+    }
+
+    public Map<String, String> toolStatus() {
+        return writeRequestId == null ? Map.of("code", code)
+                : Map.of("code", code, "write_request_id", writeRequestId);
     }
 
     public static Problem invalid(String detail) {

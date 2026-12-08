@@ -1,0 +1,36 @@
+[
+  {
+    "key": "erp_purchase_requisition_create",
+    "title": "创建采购请购单",
+    "tenants": [
+      "acme"
+    ],
+    "origin": "https://erp-adapter.example.internal",
+    "pinnedIpv4": "10.42.0.20",
+    "allowPrivate": true,
+    "path": "/procurement/cost-centers/{asset}/requisitions",
+    "query": {},
+    "output": {
+      "asset_id": "/costCenter",
+      "requisition_id": "/requisitionId",
+      "status": "/status"
+    },
+    "assertionKeyEnv": "EMP_UPSTREAM_PROCUREMENT_ASSERTION",
+    "credentialEnv": "EMP_UPSTREAM_PROCUREMENT_CREDENTIAL",
+    "timeoutMs": 7000,
+    "fixture": {
+      "costCenter": "CC-OPS",
+      "requisitionId": "PR-example",
+      "status": "created"
+    },
+    "mode": "APPROVED_WRITE",
+    "body": {
+      "itemCode": "item_code",
+      "quantity": "quantity",
+      "amountMinor": "amount_minor",
+      "currency": "currency",
+      "reason": "reason",
+      "requestedBy": "requested_by"
+    }
+  }
+]

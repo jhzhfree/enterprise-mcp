@@ -1,0 +1,91 @@
+{
+  "kind": "TOOL",
+  "key": "create_purchase_requisition",
+  "title": "提交采购请购单",
+  "operation": "erp_purchase_requisition_create",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "request_key": {
+        "type": "string",
+        "maxLength": 36
+      },
+      "item_code": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "quantity": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10000
+      },
+      "amount_minor": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000000000
+      },
+      "currency": {
+        "type": "string",
+        "enum": [
+          "CNY"
+        ]
+      },
+      "reason": {
+        "type": "string",
+        "maxLength": 256
+      },
+      "requested_by": {
+        "type": "string",
+        "maxLength": 32
+      }
+    },
+    "required": [
+      "asset_id",
+      "request_key",
+      "item_code",
+      "quantity",
+      "amount_minor",
+      "currency",
+      "reason",
+      "requested_by"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "requisition_id": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "status": {
+        "type": "string",
+        "maxLength": 32
+      }
+    },
+    "required": [
+      "asset_id",
+      "requisition_id",
+      "status"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "CC-OPS",
+    "request_key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "item_code": "MONITOR-27",
+    "quantity": 3,
+    "amount_minor": 680000,
+    "currency": "CNY",
+    "reason": "办公设备补充",
+    "requested_by": "42"
+  }
+}

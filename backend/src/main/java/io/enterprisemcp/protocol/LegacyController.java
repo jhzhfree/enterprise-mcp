@@ -156,7 +156,7 @@ public class LegacyController {
             return new McpSchema.CallToolResult(List.of(new McpSchema.TextContent(result.toString())), false, result, null);
         } catch (Problem failure) {
             return new McpSchema.CallToolResult(List.of(new McpSchema.TextContent(failure.code() + ": " + failure.getMessage())),
-                    true, null, null);
+                    true, failure.toolStatus(), null);
         }
     }
 
