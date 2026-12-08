@@ -307,11 +307,16 @@ public class PublisherStore {
 
     public void audit(RequestContext request, String service, String releaseId, String action, String target,
                       String result, long durationMs) {
+        audit(request.actor().tenant(), request.actor().subject(), request.requestId(), service, releaseId,
+                action, target, result, durationMs);
+    }
+
+    public void audit(String tenant, String subject, String requestId, String service, String releaseId,
+                      String action, String target, String result, long durationMs) {
         jdbc.update("""
                 INSERT INTO emp_audit(tenant,subject,request_id,service,release_id,action,target,result,duration_ms)
                 VALUES(?,?,?,?,?,?,?,?,?)
-                """, request.actor().tenant(), request.actor().subject(), request.requestId(), service, releaseId,
-                action, target, result, durationMs);
+                """, tenant, subject, requestId, service, releaseId, action, target, result, durationMs);
     }
 
     public List<AuditEvent> auditEvents(String tenant, AuditFilter filter, long before, int limit) {

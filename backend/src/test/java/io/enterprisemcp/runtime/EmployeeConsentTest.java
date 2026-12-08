@@ -45,6 +45,7 @@ class EmployeeConsentTest {
     @Autowired ExternalIdentities identities;
     @Autowired PublisherAdmin publisher;
     @Autowired JdbcTemplate jdbc;
+    @Autowired EmployeeOAuthRevocations revocations;
 
     @DynamicPropertySource
     static void fixtures(DynamicPropertyRegistry properties) {
@@ -52,6 +53,7 @@ class EmployeeConsentTest {
         properties.add("EMP_UPSTREAM_ERP_EMPLOYEE_ASSERTION", () -> Credentials.base64(new byte[32]));
         properties.add("EMP_WRITE_DATA_KEY", () -> Credentials.base64(new byte[32]));
         properties.add("EMP_ENABLE_WRITES", () -> true);
+        properties.add("EMP_EMPLOYEE_OAUTH_REVOCATION_POLL_MS", () -> 3600000);
     }
 
     @Test
@@ -71,7 +73,7 @@ class EmployeeConsentTest {
         when(oauth.exchange(eq(provider), eq("approval-code"), anyString(), eq(account)))
                 .thenReturn(tokens("initial-access", "initial-refresh"));
         when(oauth.refresh(provider, "initial-refresh", account)).thenReturn(tokens("rotated-access", "rotated-refresh"));
-        when(oauth.revoke(provider, "initial-refresh")).thenReturn(true);
+        when(oauth.revoke(provider, "initial-refresh")).thenReturn(false, true);
         var approved = accounts.set(reviewer, CONNECTION, subject, new EmployeeAccounts.Change(null, ISSUER, subject, account,
                 null, Set.of("CC-OPS"), Instant.now().plusSeconds(1200)));
         assertThat(status(employee).state()).isEqualTo("REQUIRED");
@@ -108,10 +110,69 @@ class EmployeeConsentTest {
         assertThatThrownBy(() -> accounts.resolve(employee, CONNECTION, "CC-OPS", false)).isInstanceOf(Problem.class);
         complete(employee, begin(employee));
         assertThat(accounts.get(TENANT, CONNECTION, subject).id()).isNotEqualTo(consentId);
+        String grant = accounts.get(TENANT, CONNECTION, subject).id();
         var revoked = accounts.consent(employee, CONNECTION, SERVICE, EmployeeAccounts.Action.REVOKE, null, null);
-        assertThat(revoked.providerRevoked()).isTrue();
+        assertThat(revoked.providerRevoked()).isFalse();
+        assertThat(revoked.providerRevocation()).isEqualTo("PENDING");
         assertThat(status(employee).state()).isEqualTo("REVOKED");
         assertThatThrownBy(() -> accounts.resolve(employee, CONNECTION, "CC-OPS", false)).isInstanceOf(Problem.class);
+        assertThatThrownBy(() -> begin(employee)).isInstanceOf(Problem.class);
+        assertThat(accounts.consent(employee, CONNECTION, SERVICE, EmployeeAccounts.Action.REVOKE, null, null)
+                .providerRevocation()).isEqualTo("PENDING");
+        byte[] queued = jdbc.queryForObject("SELECT refresh_token FROM emp_employee_oauth_revocation WHERE grant_id=?",
+                byte[].class, grant);
+        assertThat(new String(queued, StandardCharsets.UTF_8)).doesNotContain("initial-access", "initial-refresh");
+
+        // A different provider never receives a token from the old configuration.
+        var changed = new EmployeeOAuth.Provider(null, "other-secret", "different-provider");
+        when(oauth.provider(TENANT, CONNECTION)).thenReturn(changed);
+        revocations.processDue();
+        verify(oauth, times(0)).revoke(eq(changed), anyString());
+        verify(oauth, times(0)).revoke(eq(provider), anyString());
+        when(oauth.provider(TENANT, CONNECTION)).thenReturn(provider);
+        makeDue(grant);
+        CompletableFuture.allOf(CompletableFuture.runAsync(revocations::processDue),
+                CompletableFuture.runAsync(revocations::processDue)).join();
+        verify(oauth, times(1)).revoke(provider, "initial-refresh");
+        assertThat(status(employee).providerRevocation()).isEqualTo("PENDING");
+
+        // Recover a task left behind by a worker that stopped before recording a result.
+        makeDue(grant);
+        jdbc.update("""
+                UPDATE emp_employee_oauth_revocation SET lease_token=?,lease_until=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE
+                WHERE grant_id=?
+                """, UUID.randomUUID().toString(), grant);
+        revocations.processDue();
+        verify(oauth, times(1)).revoke(provider, "initial-refresh");
+        jdbc.update("UPDATE emp_employee_oauth_revocation SET lease_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE grant_id=?", grant);
+        revocations.processDue();
+        verify(oauth, times(2)).revoke(provider, "initial-refresh");
+        assertThat(status(employee).providerRevocation()).isEqualTo("CONFIRMED");
+        assertThat(jdbc.queryForList("""
+                SELECT result FROM emp_audit WHERE request_id=? AND action='EMPLOYEE_OAUTH_ERP_REVOKE' ORDER BY id
+                """, String.class, employee.requestId())).containsExactly("PENDING", "CONFIRMED");
+        assertThat(jdbc.queryForObject("SELECT refresh_token FROM emp_employee_oauth_revocation WHERE grant_id=?",
+                byte[].class, grant)).isNull();
+
+        complete(employee, begin(employee));
+        String replacement = accounts.get(TENANT, CONNECTION, subject).id();
+        accounts.set(reviewer, CONNECTION, subject, new EmployeeAccounts.Change(replacement, ISSUER, subject, account,
+                null, Set.of("CC-OPS"), Instant.now().plusSeconds(1200)));
+        assertThat(status(employee).providerRevocation()).isEqualTo("PENDING");
+        assertThatThrownBy(() -> begin(employee)).isInstanceOf(Problem.class);
+        makeDue(replacement);
+        jdbc.update("UPDATE emp_employee_oauth_revocation SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE grant_id=?",
+                replacement);
+        revocations.processDue();
+        verify(oauth, times(2)).revoke(provider, "initial-refresh");
+        assertThat(jdbc.queryForMap("SELECT state, refresh_token FROM emp_employee_oauth_revocation WHERE grant_id=?",
+                replacement)).containsEntry("state", "ATTENTION").containsEntry("refresh_token", null);
+        complete(employee, begin(employee));
+    }
+
+    private void makeDue(String grant) {
+        jdbc.update("UPDATE emp_employee_oauth_revocation SET next_attempt_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE grant_id=?",
+                grant);
     }
 
     private EmployeeAccounts.Consent status(RequestContext employee) {

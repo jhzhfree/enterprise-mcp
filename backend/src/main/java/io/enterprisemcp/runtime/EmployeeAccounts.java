@@ -47,12 +47,14 @@ public class EmployeeAccounts {
     private final Clock clock;
     private final EmployeeOAuth oauth;
     private final WritePayloads encrypted;
+    private final EmployeeOAuthRevocations revocations;
 
     public record Grant(String id, String issuer, String clientId, String account, Set<String> assets, Instant expiresAt) {}
     public record Change(String expectedId, String issuer, String clientId, String account, String credentialRef,
                          Set<String> assets, Instant expiresAt) {}
     public enum Action { STATUS, START, COMPLETE, REVOKE }
-    public record Consent(String state, String account, Instant expiresAt, String authorizationUrl, Boolean providerRevoked) {}
+    public record Consent(String state, String account, Instant expiresAt, String authorizationUrl, Boolean providerRevoked,
+                          String providerRevocation) {}
     private record OAuthConsent(byte[] tokens, String provider, String ended, Instant accessExpires, Instant renewAfter,
                                 Instant refreshExpires, String state, byte[] challenge, Instant challengeExpires) {}
     private record Stored(Grant grant, String credentialRef, String connectionBinding, String workloadGeneration,
@@ -74,7 +76,8 @@ public class EmployeeAccounts {
 
     EmployeeAccounts(OperationCatalog catalog, BusinessConnections connections, ExternalIdentities identities,
                      OAuthAuthorities authorities, PublisherStore store, JdbcTemplate jdbc, Environment environment,
-                     JsonSupport json, Clock clock, EmployeeOAuth oauth, WritePayloads encrypted) {
+                     JsonSupport json, Clock clock, EmployeeOAuth oauth, WritePayloads encrypted,
+                     EmployeeOAuthRevocations revocations) {
         this.catalog = catalog;
         this.connections = connections;
         this.identities = identities;
@@ -86,6 +89,7 @@ public class EmployeeAccounts {
         this.clock = clock;
         this.oauth = oauth;
         this.encrypted = encrypted;
+        this.revocations = revocations;
     }
 
     public Grant get(String tenant, String connection, String subject) {
@@ -149,7 +153,7 @@ public class EmployeeAccounts {
         } catch (DuplicateKeyException e) {
             throw Problem.conflict("The account or credential is already assigned on this connection.");
         }
-        revokeAtProvider(reviewer, connection, subject, current, provider);
+        queueRevocation(reviewer, connection, subject, current);
         store.audit(reviewer, null, null, "EMPLOYEE_ACCOUNT_GRANT", connection + "/" + subject, "OK", 0);
         return new Grant(id, form.issuer(), form.clientId(), form.account(), assets, expires);
     }
@@ -165,7 +169,7 @@ public class EmployeeAccounts {
         requireVersion(current, expectedId);
         jdbc.update("DELETE FROM emp_employee_execution_account WHERE tenant=? AND connection_key=? AND subject=?",
                 tenant, connection, subject);
-        revokeAtProvider(reviewer, connection, subject, current, oauth.provider(tenant, connection));
+        queueRevocation(reviewer, connection, subject, current);
         store.audit(reviewer, null, null, "EMPLOYEE_ACCOUNT_REVOKE", connection + "/" + subject, "OK", 0);
     }
 
@@ -258,30 +262,30 @@ public class EmployeeAccounts {
         String tenant = request.actor().tenant();
         var provider = oauth.provider(tenant, connection);
         if (provider == null) {
-            return new Consent("DISABLED", null, null, null, null);
+            return new Consent("DISABLED", null, null, null, null, null);
         }
         Stored row = current(request, connection, null, action != Action.STATUS);
         if (row == null || request.workloadGeneration() == null) {
             if (action != Action.STATUS) {
                 throw Problem.unavailable();
             }
-            return new Consent("BLOCKED", null, null, null, null);
+            return new Consent("BLOCKED", null, null, null, null, null);
         }
         return switch (action) {
-            case STATUS -> describe(row, provider);
+            case STATUS -> describe(request, connection, row, provider);
             case START -> begin(request, connection, service, row, provider);
             case COMPLETE -> complete(request, connection, service, row, provider, state, code);
-            case REVOKE -> end(request, connection, row, provider);
+            case REVOKE -> end(request, connection, row);
         };
     }
 
-    private Consent describe(Stored row, EmployeeOAuth.Provider provider) {
+    private Consent describe(RequestContext request, String connection, Stored row, EmployeeOAuth.Provider provider) {
         if (consentUsable(row, provider)) {
             return new Consent(row.consent().accessExpires().isAfter(clock.instant()) ? "ACTIVE" : "RENEWABLE",
-                    row.grant().account(), row.consent().accessExpires(), null, null);
+                    row.grant().account(), row.consent().accessExpires(), null, null, null);
         }
         String state = row.consent().tokens() == null ? Objects.toString(row.consent().ended(), "REQUIRED") : "EXPIRED";
-        return new Consent(state, row.grant().account(), null, null, null);
+        return revocationStatus(request, connection, row, state);
     }
 
     private Consent begin(RequestContext request, String connection, String service, Stored row, EmployeeOAuth.Provider provider) {
@@ -289,6 +293,7 @@ public class EmployeeAccounts {
         if (consentUsable(row, provider)) {
             throw Problem.conflict("The employee account already has a current ERP authorization.");
         }
+        requireRevocationSettled(request, connection, row);
         String tenant = request.actor().tenant();
         String verifier = nonce();
         String state = nonce();
@@ -299,12 +304,13 @@ public class EmployeeAccounts {
                 WHERE tenant=? AND connection_key=? AND subject=?
                 """, json.hash(state), encrypted.seal(tenant, connection, row.grant().id(), CHALLENGE, challenge),
                 timestamp(clock.instant().plusSeconds(300)), tenant, connection, request.actor().subject());
-        return new Consent("AWAITING_ERP", row.grant().account(), null, oauth.authorization(provider, state, verifier), null);
+        return new Consent("AWAITING_ERP", row.grant().account(), null, oauth.authorization(provider, state, verifier), null, null);
     }
 
     private Consent complete(RequestContext request, String connection, String service, Stored row,
                              EmployeeOAuth.Provider provider, String state, String code) {
         encrypted.requireEnabled();
+        requireRevocationSettled(request, connection, row);
         String tenant = request.actor().tenant();
         var consent = row.consent();
         if (state == null || !state.matches("[A-Za-z0-9_-]{43}") || code == null || code.isBlank() || code.length() > 4096
@@ -319,32 +325,39 @@ public class EmployeeAccounts {
         Instant requestedAt = clock.instant();
         var tokens = oauth.exchange(provider, code, challenge.path("verifier").textValue(), row.grant().account());
         Instant accessExpires = saveTokens(request, connection, row, provider, tokens, requestedAt, true);
-        return new Consent("ACTIVE", row.grant().account(), accessExpires, null, null);
+        return new Consent("ACTIVE", row.grant().account(), accessExpires, null, null, null);
     }
 
-    private Consent end(RequestContext request, String connection, Stored row, EmployeeOAuth.Provider provider) {
+    private Consent end(RequestContext request, String connection, Stored row) {
         clearTokens(request, connection, "REVOKED", true);
-        Boolean revoked = revokeAtProvider(request, connection, request.actor().subject(), row, provider);
-        return new Consent("REVOKED", row.grant().account(), null, null, revoked);
+        queueRevocation(request, connection, request.actor().subject(), row);
+        return revocationStatus(request, connection, row, "REVOKED");
     }
 
-    private Boolean revokeAtProvider(RequestContext request, String connection, String subject, Stored row,
-                                     EmployeeOAuth.Provider provider) {
-        if (row == null || row.consent().tokens() == null) {
-            return null;
+    private void queueRevocation(RequestContext request, String connection, String subject, Stored row) {
+        if (row != null && row.consent().tokens() != null) {
+            revocations.enqueue(request, connection, subject, row.grant(),
+                    row.consent().provider(), row.consent().tokens(), TOKENS);
         }
-        boolean revoked = false;
-        if (provider != null && provider.binding.equals(row.consent().provider())) {
-            try {
-                var token = open(request.actor().tenant(), connection, row, TOKENS, row.consent().tokens());
-                revoked = oauth.revoke(provider, token.path("refresh").textValue());
-            } catch (Problem ignored) {
-                // Local revocation still takes effect when the old secret cannot be read.
-            }
+    }
+
+    private boolean revocationPending(RequestContext request, String connection, Stored row) {
+        return revocations.pending(request.actor().tenant(), connection, request.actor().subject(), row.grant().account());
+    }
+
+    private void requireRevocationSettled(RequestContext request, String connection, Stored row) {
+        if (revocationPending(request, connection, row)) {
+            throw Problem.conflict("ERP revocation is still pending. Try authorizing again after it settles.");
         }
-        store.audit(request, null, null, "EMPLOYEE_OAUTH_ERP_REVOKE", connection + "/" + subject,
-                revoked ? "OK" : "UNCONFIRMED", 0);
-        return revoked;
+    }
+
+    private Consent revocationStatus(RequestContext request, String connection, Stored row, String state) {
+        String providerState = revocationPending(request, connection, row) ? "PENDING" : null;
+        if (providerState == null && state.equals("REVOKED")) {
+            providerState = revocations.status(row.grant().id());
+        }
+        return new Consent(state, row.grant().account(), null, null,
+                providerState == null ? null : providerState.equals("CONFIRMED"), providerState);
     }
 
     @Transactional

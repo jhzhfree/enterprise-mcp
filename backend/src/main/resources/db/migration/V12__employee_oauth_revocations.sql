@@ -1,0 +1,22 @@
+CREATE TABLE emp_employee_oauth_revocation (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    grant_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    tenant VARCHAR(63) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    connection_key VARCHAR(63) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    subject VARCHAR(63) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    account VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    requested_by VARCHAR(63) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    provider_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    refresh_token BLOB,
+    state VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    next_attempt_at DATETIME(6) NOT NULL,
+    deadline_at DATETIME(6) NOT NULL,
+    lease_token CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
+    lease_until DATETIME(6),
+    UNIQUE (grant_id),
+    INDEX (state, next_attempt_at, id),
+    INDEX (tenant, connection_key, subject, state),
+    INDEX (tenant, connection_key, account, state)
+) ENGINE=InnoDB;
