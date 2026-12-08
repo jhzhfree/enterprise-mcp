@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class McpRuntime {
     private static final int PAGE_SIZE = 50;
+    private static final String WRITE_STATUS_URI = "emp://write-requests/status?key=";
     private final RuntimeSnapshot snapshots;
     private final PublisherStore store;
     private final CapabilityContracts contracts;
@@ -107,6 +108,13 @@ public class McpRuntime {
         long start = System.nanoTime();
         String target = "";
         try {
+            if (uri.startsWith(WRITE_STATUS_URI)) {
+                target = "write-request-status";
+                String status = writes.status(view, uri.substring(WRITE_STATUS_URI.length()),
+                        (request, asset) -> writeReceiptSchema(view, request, asset));
+                audit(view, "MCP_READ", target, "OK", start);
+                return new ResourceValue(uri, "application/json", status);
+            }
             for (Capability capability : view.draft().capabilities()) {
                 if (capability instanceof Resource resource && resource.key().equals(uri)) {
                     requireUse(view, resource);
@@ -136,6 +144,14 @@ public class McpRuntime {
 
     public boolean readOnly(View view, Tool tool) {
         return !contracts.writes(view.tenant(), tool);
+    }
+
+    private JsonNode writeReceiptSchema(View view, WriteRequest request, String asset) {
+        Tool tool = (Tool) resolve(view, Kind.TOOL, request.tool());
+        Scope scope = requireUse(view, tool);
+        return scope.maySubmitWrite() && scope.permitsAsset(asset)
+                && request.operation().equals(tool.operation()) && contracts.writes(view.tenant(), tool)
+                ? tool.outputSchema() : null;
     }
 
     public String prompt(View view, String name, Map<String, String> arguments) {

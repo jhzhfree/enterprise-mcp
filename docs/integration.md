@@ -272,6 +272,14 @@ application = BusinessAdapter(
 
 沿用 `ReadAdapter` 的集成可以继续使用既有接口。混合读写可通过 WSGI 挂载，或在应用路由中调用 `BusinessAdapter.response` 并传入 `idempotency_key`、`content_type` 和原始 `body` 字节。用 `python3 -B -m unittest discover -s integrations/python` 验证接口路由、不同操作的权限边界和模拟业务库的幂等恢复。 [采购配置](examples/procurement.connectors.json) · [OA 与 WMS 配置](examples/oa-wms.connectors.json)
 
+## 查询审批写入和对账状态
+
+调用方可用原来的工作负载凭据，在同一服务端点发送 `resources/read` 请求，URI 为 `emp://write-requests/status?key=<原 request_key>`。Modern 协议将同一 URI 填入 `Mcp-Name`。写入状态查询不创建申请、不占用执行名额，也不访问业务系统。
+
+Publisher 按租户、服务、提交主体和原请求键查找记录，并复核该主体当前能否使用同一写入操作及访问对应资产。服务暂停或授权撤销时，返回资源不可用。结果包含 `id`、`tool`、`asset` 和 `state`。已对账的记录返回 `reconciliation`，取值为 `APPLIED` 或 `NOT_APPLIED`。正常写入的回执在满足当前工具输出契约时返回。审批或对账人员的内部备注保留在管理台。
+
+状态 `APPROVED` 表示可按原审批流程继续执行。状态 `UNKNOWN` 可在审阅人核实业务系统后通过管理台对账。已失去原发布或授权版本的待审批请求返回 `STALE`。调用方可用单独的刷新按钮查询状态。
+
 ## 联调前核对 Agent 权限
 
 在服务的 **访问授权** 中加载 Agent，选择 **授权预检**。预检读取活动版本和已保存的授权，列出服务或 Agent 停用、缺少连接授权等情况，并为每项能力给出发现与调用判定。填入计划使用的资产编号，可以核对工具和资源模板的资产授权。

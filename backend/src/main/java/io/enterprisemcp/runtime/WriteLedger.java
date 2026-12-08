@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BiFunction;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,6 +25,7 @@ public class WriteLedger {
     private static final String RESULT = "result";
 
     public record Detail(WriteRequest request, JsonNode arguments) {}
+    record Status(String id, String tool, String asset, String state, Outcome reconciliation, JsonNode receipt) {}
     record Reservation(WriteRequest request, JsonNode approvedArguments, JsonNode previousResult) {}
     public enum Queue { REVIEW, RECONCILE }
     public record QueueItem(String service, WriteRequest request) {}
@@ -54,7 +56,7 @@ public class WriteLedger {
             throw Problem.unavailable();
         }
         String hash = json.hash(arguments);
-        var stored = requests.byKey(view.tenant(), view.slug(), view.actor().subject(), key);
+        var stored = requests.byKey(view.tenant(), view.slug(), view.actor().subject(), key, true);
         if (stored == null) {
             if (requests.pendingCount(view.tenant(), view.slug(), view.actor().subject()) >= 100) {
                 throw new Problem(429, "WRITE_QUEUE_LIMIT", "This Agent has too many pending write requests.");
@@ -84,6 +86,38 @@ public class WriteLedger {
         JsonNode previous = request.state() == State.SUCCEEDED
                 ? payloads.open(view.tenant(), view.slug(), request.id(), RESULT, stored.result()) : null;
         return new Reservation(request, null, previous);
+    }
+
+    String status(View view, String key, BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
+        if (!Checks.uuid(key)) {
+            throw Problem.unavailable();
+        }
+        var stored = requests.byKey(view.tenant(), view.slug(), view.actor().subject(), key, false);
+        if (stored == null) {
+            throw Problem.unavailable();
+        }
+        payloads.requireEnabled();
+        WriteRequest request = stored.request().at(clock.instant());
+        JsonNode arguments = payloads.open(view.tenant(), view.slug(), request.id(), ARGUMENTS, stored.arguments());
+        String asset = arguments.path("asset_id").textValue();
+        JsonNode schema = Checks.asset(asset) ? receiptSchema.apply(request, asset) : null;
+        if (schema == null) {
+            throw Problem.unavailable();
+        }
+        if (!request.payloadHash().equals(json.hash(arguments))) {
+            throw new Problem(503, "WRITE_DATA_UNAVAILABLE", "The stored parameters did not match the request.");
+        }
+        String state = request.state().name();
+        if ((request.state() == State.PENDING || request.state() == State.APPROVED)
+                && !matches(request, view.pointer())) {
+            state = "STALE";
+        }
+        JsonNode receipt = request.state() == State.SUCCEEDED
+                ? payloads.open(view.tenant(), view.slug(), request.id(), RESULT, stored.result()) : null;
+        if (receipt != null && !Contracts.conforms(schema, receipt)) {
+            receipt = null;
+        }
+        return json.write(new Status(request.id(), request.tool(), asset, state, request.reconciliation(), receipt));
     }
 
     @Transactional
@@ -177,10 +211,14 @@ public class WriteLedger {
     }
 
     private static void requireCurrent(WriteRequest request, ServicePointer pointer) {
-        if (pointer.suspended() || !Objects.equals(pointer.releaseId(), request.releaseId())
-                || pointer.activationEpoch() != request.activationEpoch() || pointer.policyEpoch() != request.policyEpoch()) {
+        if (!matches(request, pointer)) {
             throw stale();
         }
+    }
+
+    private static boolean matches(WriteRequest request, ServicePointer pointer) {
+        return !pointer.suspended() && Objects.equals(pointer.releaseId(), request.releaseId())
+                && pointer.activationEpoch() == request.activationEpoch() && pointer.policyEpoch() == request.policyEpoch();
     }
 
     private static Problem stale() {

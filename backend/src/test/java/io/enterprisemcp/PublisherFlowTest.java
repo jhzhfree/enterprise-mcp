@@ -978,6 +978,9 @@ class PublisherFlowTest {
         data(reviewer, "POST", decision, reviewWrite(pending), 200);
         JsonNode applied = call(port, "acme", service, employee.secret(), name, args);
         assertThat(applied.at("/structuredContent/requisition_id").textValue()).isEqualTo("PR-" + id);
+        JsonNode observed = writeStatus(service, employee, args.get("request_key").toString());
+        assertThat(observed.path("state").textValue()).isEqualTo("SUCCEEDED");
+        assertThat(observed.path("receipt")).isEqualTo(applied.path("structuredContent"));
         assertThat(demo.procurementCount()).isEqualTo(before + 1);
         assertThat(call(port, "acme", service, employee.secret(), name, args)).isEqualTo(applied);
         assertThat(demo.procurementCount()).isEqualTo(before + 1);
@@ -1013,8 +1016,53 @@ class PublisherFlowTest {
         grant(author, service, agent, List.of(writeScope()));
         request(port, reviewer, "POST", API + MANAGE + service + "/write-requests/" + pending.path("id").asText()
                 + "/decision", reviewWrite(pending), 409);
+        assertThat(writeStatus(service, agent, newer.get("request_key").toString()).path("state").textValue())
+                .isEqualTo("STALE");
         assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, newer).toString()).contains("WRITE_REQUEST_STALE");
         assertThat(demo.writeCount()).isEqualTo(calls + 1);
+    }
+
+    @Test
+    void writeStatusReportsReconciliationWithoutReservingOrExecutingWrites() throws Exception {
+        String service = slug("write-status");
+        setupDraft(author, service, "guide", List.of(writeTool()));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent submitter = agent(author);
+        Agent colleague = agent(author);
+        grant(author, service, submitter, List.of(writeScope()));
+        grant(author, service, colleague, List.of(writeScope()));
+        var arguments = writeArgs();
+        String key = arguments.get("request_key").toString();
+        int before = demo.writeCount();
+        assertThat(writeStatusReply(service, submitter, key).at("/error/code").intValue()).isEqualTo(-32002);
+        assertThat(writeRows(service).path("items")).isEmpty();
+        call(port, "acme", service, submitter.secret(), WRITE_TOOL, arguments);
+        var request = writeRows(service).path("items").get(0);
+        String path = MANAGE + service + "/write-requests/" + request.path("id").asText();
+        assertThat(writeStatusReply(service, colleague, key).at("/error/code").intValue()).isEqualTo(-32002);
+        assertThat(writeStatus(service, submitter, key).path("state").textValue()).isEqualTo("PENDING");
+        data(reviewer, "POST", path + "/decision", reviewWrite(request), 200);
+        assertThat(writeStatus(service, submitter, key).path("state").textValue()).isEqualTo("APPROVED");
+        assertThat(demo.writeCount()).isEqualTo(before);
+
+        demo.loseNextWriteReply();
+        call(port, "acme", service, submitter.secret(), WRITE_TOOL, arguments);
+        assertThat(writeStatus(service, submitter, key).path("state").textValue()).isEqualTo("UNKNOWN");
+        data(reviewer, "POST", path + "/reconciliation", Map.of("outcome", "APPLIED",
+                "evidence", "Private operator evidence"), 200);
+        var status = writeStatus(service, submitter, key);
+        assertThat(status.path("state").textValue()).isEqualTo("RECONCILED");
+        assertThat(status.path("tool").textValue()).isEqualTo(WRITE_TOOL);
+        assertThat(status.path("reconciliation").textValue()).isEqualTo("APPLIED");
+        assertThat(status.path("id").textValue()).isEqualTo(request.path("id").textValue());
+        assertThat(status.toString()).doesNotContain("Private operator evidence", "reviewNote", "payloadHash");
+        assertThat(status.path("receipt").isNull()).isTrue();
+        assertThat(demo.writeCount()).isEqualTo(before + 1);
+
+        var narrower = new java.util.HashMap<>(writeScope());
+        narrower.put("allowedAssets", List.of("SERVER-004"));
+        grant(author, service, submitter, List.of(narrower));
+        assertThat(writeStatusReply(service, submitter, key).at("/error/code").intValue()).isEqualTo(-32002);
     }
 
     @Test
@@ -1227,6 +1275,28 @@ class PublisherFlowTest {
     private String resource(int listener, String tenant, String service, String key) throws Exception {
         return rpcResult(listener, tenant, service, key, "resources/read", Map.of("uri", RESOURCE))
                 .path("contents").get(0).path("text").asText();
+    }
+
+    private JsonNode writeStatus(String service, Agent agent, String key) throws Exception {
+        var message = writeStatusReply(service, agent, key);
+        assertThat(message.has("result")).isTrue();
+        return mapper.readTree(message.at("/result/contents/0/text").textValue());
+    }
+
+    private JsonNode writeStatusReply(String service, Agent agent, String key) throws Exception {
+        String uri = "emp://write-requests/status?key=" + key;
+        String method = "resources/read";
+        String version = "2026-07-28";
+        var params = Map.of("uri", uri, "_meta", Map.of(
+                "io.modelcontextprotocol/protocolVersion", version,
+                "io.modelcontextprotocol/clientCapabilities", Map.of()));
+        var reply = send(port, agent.secret(), "POST", "/mcp/acme/" + service + "/modern",
+                Map.of("jsonrpc", "2.0", "id", 1, "method", method, "params", params),
+                Map.of("Accept", "application/json, text/event-stream", "MCP-Protocol-Version", version,
+                        "Mcp-Method", method, "Mcp-Name", uri));
+        assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
+        assertThat(reply.headers().firstValue("Cache-Control")).contains("no-store");
+        return json(reply);
     }
 
     private JsonNode call(int listener, String tenant, String service, String key, String tool, Map<String, ?> arguments) throws Exception {

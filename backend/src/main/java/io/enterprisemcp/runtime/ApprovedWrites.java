@@ -5,6 +5,7 @@ import io.enterprisemcp.domain.Models.Tool;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.runtime.OperationCatalog.Operation;
 import io.enterprisemcp.runtime.RuntimeSnapshot.View;
+import java.util.function.BiFunction;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -15,6 +16,10 @@ class ApprovedWrites {
     ApprovedWrites(WriteLedger ledger, RestExecutor rest) {
         this.ledger = ledger;
         this.rest = rest;
+    }
+
+    String status(View view, String key, BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
+        return ledger.status(view, key, receiptSchema);
     }
 
     JsonNode invoke(View view, Operation operation, Tool tool, JsonNode arguments) {

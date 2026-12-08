@@ -65,10 +65,10 @@ class WriteRequestStore {
         return stored;
     }
 
-    Stored byKey(String tenant, String service, String subject, String key) {
+    Stored byKey(String tenant, String service, String subject, String key, boolean lock) {
         return first(jdbc.query("""
-                SELECT * FROM emp_write_request WHERE tenant=? AND service=? AND subject=? AND idempotency_key=? FOR UPDATE
-                """, this::stored, tenant, service, subject, key));
+                SELECT * FROM emp_write_request WHERE tenant=? AND service=? AND subject=? AND idempotency_key=?
+                """ + (lock ? " FOR UPDATE" : ""), this::stored, tenant, service, subject, key));
     }
 
     int pendingCount(String tenant, String service, String subject) {
