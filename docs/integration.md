@@ -6,6 +6,35 @@
 
 控制台下载的配置使用部署公开源，未配置时使用当前控制台地址。管理 API 在未配置公开源时返回 `origin: null`，接入方通过 `--origin` 或 SDK 的 `origin` 选项指定可达的源。独立项目使用自己租户管理员提供的配置文件。配置已有源时，CLI 核对显式指定的源和进程环境中的端点是否一致。
 
+## Octop 智能体身份
+
+Octop 的工作负载身份模块可给已登记的智能体签发短期访问令牌。部署者将 Octop 的 HTTPS
+签发方和公钥地址 `/identity/.well-known/jwks.json` 配置到 `EMP_OAUTH_CONFIG_FILE`，把登记的
+客户端 ID 加入相应租户的 `clientIds`。在 **主体与凭证** 绑定外部签发方和同一客户端 ID
+作为外部 subject，再为服务配置发现和调用权限。Octop 的受众为连接配置里的完整 HTTPS
+MCP 端点。此通道使用 Bearer，适合已批准使用 Bearer 的发行方。 [生产认证配置](production.md)
+
+Python 客户端通过 `OctopWorkloadAuth` 逐次换证。应用从本地安全存储加载登记对应的私钥，
+再提供 RS256 签名函数。以下 `private_key` 为进程内已经加载的客户端私钥。
+
+```python
+import jwt
+from enterprise_mcp_client import EnterpriseMcpClient, OctopWorkloadAuth
+
+endpoint = "https://mcp.example.com/mcp/acme/procurement/legacy"
+authorize = OctopWorkloadAuth(
+    issuer="https://octop.example.com/identity",
+    client_id=client_id,
+    audience=endpoint,
+    sign_assertion=lambda claims: jwt.encode(claims, private_key, algorithm="RS256"),
+)
+client = EnterpriseMcpClient(endpoint, authorize=authorize)
+```
+
+企业 CA 可通过两端各自的 `ca_file` 配置。需要立即阻止在途令牌时，先停用
+enterprise-mcp 的主体，再撤销 Octop 的登记。签发方仍按租户配置，业务执行账号继续由
+已启用的操作和连接授权决定。
+
 ## 选择调用方式
 
 | 场景 | 接入方式 | 连接与凭证 |
