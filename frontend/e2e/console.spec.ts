@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { expect, test, type Page } from '@playwright/test'
-import { maintenanceExample } from '../src/example'
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { inventoryExample, maintenanceExample } from '../src/example'
 
 function operator(role: 'AUTHOR' | 'REVIEWER' | 'AUDITOR'): string {
   if (!process.env.EMP_BOOTSTRAP_FILE) throw new Error('Set EMP_BOOTSTRAP_FILE to the development operator seed file.')
@@ -24,6 +24,16 @@ async function login(page: Page, role: 'AUTHOR' | 'REVIEWER' | 'AUDITOR') {
 async function switchOperator(page: Page, role: 'AUTHOR' | 'REVIEWER' | 'AUDITOR') {
   await page.getByRole('button', { name: '退出登录' }).click()
   await login(page, role)
+}
+
+function adminRequests(request: APIRequestContext) {
+  return async (role: 'AUTHOR' | 'REVIEWER', method: string, path: string, data: object | undefined, status: number) => {
+    const response = await request.fetch('/api/admin/v1' + path, {
+      method, data, headers: { authorization: 'Bearer ' + operator(role) },
+    })
+    expect(response.status(), method + ' ' + path).toBe(status)
+    return (await response.json()).data
+  }
 }
 
 test('OpenAPI 预览选择后加入草稿，保存后通过模拟测试', async ({ page, request }) => {
@@ -278,20 +288,35 @@ test('移动宽度下可登录且刷新后清除管理会话', async ({ page, re
   await expect(page.getByRole('heading', { name: '登录控制台' })).toBeVisible()
 })
 
-test('从连接器预检报告定位受影响的活动发布并打开服务', async ({ page }) => {
-  const { stdout } = await promisify(execFile)('java',
-    ['-jar', fileURLToPath(new URL('../../backend/target/enterprise-mcp.jar', import.meta.url)), 'check-connectors'],
-    { env: { ...process.env, EMP_CONNECTORS_FILE: '', EMP_ENABLE_WRITES: 'false' }, timeout: 10000 })
+test('从连接器预检报告定位受影响的活动发布并打开服务', async ({ page, request }) => {
+  const suffix = randomUUID().slice(0, 8)
+  const slug = 'aaa-ui-connector-impact-' + suffix
+  const title = '连接器影响 ' + suffix
+  const route = '/services/' + slug
+  const admin = adminRequests(request)
+  const draft = { name: title, description: '', instructions: '',
+    capabilities: inventoryExample().filter(item => item.kind === 'TOOL') }
+  await admin('AUTHOR', 'POST', '/services', { slug, name: title }, 201)
+  await admin('AUTHOR', 'PUT', route + '/draft', { expectedDraftVersion: 0, draft }, 200)
+  const fixture = await admin('AUTHOR', 'POST', route + '/tests', { expectedDraftVersion: 1 }, 201)
+  const release = await admin('AUTHOR', 'POST', route + '/releases', { version: '1.0.0',
+    expectedDraftVersion: 1, expectedEpoch: 0, reportId: fixture.id, summary: '验证连接器变更影响' }, 201)
+  const candidate = route + '/releases/' + release.id
+  await admin('REVIEWER', 'POST', candidate + '/review',
+    { manifestHash: release.manifestHash, approve: true, note: '已检查工具' }, 200)
+  await admin('AUTHOR', 'POST', candidate + '/activate', { manifestHash: release.manifestHash, expectedEpoch: 0 }, 200)
+
   await page.goto('/')
   await login(page, 'AUDITOR')
   await page.getByRole('button', { name: '后端操作', exact: true }).click()
   await page.getByRole('button', { name: '检查目录影响' }).click()
   const dialog = page.getByRole('dialog', { name: '连接器变更影响' })
   await dialog.getByLabel('连接器预检报告 JSON').setInputFiles({
-    name: 'connectors-report.json', mimeType: 'application/json', buffer: Buffer.from(stdout),
+    name: 'connectors-report.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ok: true, writesEnabled: false, operations: [], issues: [], changes: [] })),
   })
   await dialog.getByRole('button', { name: '检查活动发布' }).click()
-  const open = dialog.getByRole('button', { name: '打开服务 release-inspection', exact: true })
+  const open = dialog.getByRole('button', { name: '打开服务 ' + slug, exact: true })
   for (let pageNumber = 0; pageNumber < 10; pageNumber++) {
     await expect(dialog.getByRole('status')).toContainText('已检查')
     if (await open.isVisible()) break
@@ -301,16 +326,16 @@ test('从连接器预检报告定位受影响的活动发布并打开服务', as
     await next.click()
     await expect(dialog.getByRole('status')).not.toHaveText(scanned ?? '')
   }
-  const service = dialog.locator('section').filter({ hasText: 'release-inspection' })
+  const service = dialog.locator('section').filter({ hasText: slug })
   await expect(service.getByRole('cell', { name: '候选目录缺少操作' })).toBeVisible()
   const downloaded = page.waitForEvent('download')
   await dialog.getByRole('button', { name: '下载影响报告' }).click()
   const report = JSON.parse(readFileSync(await (await downloaded).path(), 'utf8'))
   expect(report).toMatchObject({ tenant: 'acme', items: expect.arrayContaining([expect.objectContaining({
-    service: 'release-inspection', capabilities: expect.arrayContaining([expect.objectContaining({ key: 'server_disk_usage' })]),
+    service: slug, capabilities: expect.arrayContaining([expect.objectContaining({ key: 'server_disk_usage' })]),
   })]) })
   await open.click()
-  await expect(page.getByRole('heading', { name: 'Release smoke', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
 })
 
 test('审核人从跨服务审批批准工单，Agent 以同一请求标识完成写入', async ({ page, request }) => {
@@ -320,13 +345,7 @@ test('审核人从跨服务审批批准工单，Agent 以同一请求标识完�
   const agent = 'write-agent-' + suffix
   const route = '/services/' + slug
 
-  async function admin(role: 'AUTHOR' | 'REVIEWER', method: string, path: string, data: object | undefined, status: number) {
-    const response = await request.fetch('/api/admin/v1' + path, {
-      method, data, headers: { authorization: 'Bearer ' + operator(role) },
-    })
-    expect(response.status(), method + ' ' + path).toBe(status)
-    return (await response.json()).data
-  }
+  const admin = adminRequests(request)
 
   await admin('AUTHOR', 'POST', '/services', { slug, name: title }, 201)
   const draft = { name: title, description: '', instructions: '', capabilities: [maintenanceExample()] }
