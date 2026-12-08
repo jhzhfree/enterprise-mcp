@@ -278,6 +278,41 @@ test('移动宽度下可登录且刷新后清除管理会话', async ({ page, re
   await expect(page.getByRole('heading', { name: '登录控制台' })).toBeVisible()
 })
 
+test('从连接器预检报告定位受影响的活动发布并打开服务', async ({ page }) => {
+  const { stdout } = await promisify(execFile)('java',
+    ['-jar', fileURLToPath(new URL('../../backend/target/enterprise-mcp.jar', import.meta.url)), 'check-connectors'],
+    { env: { ...process.env, EMP_CONNECTORS_FILE: '', EMP_ENABLE_WRITES: 'false' }, timeout: 10000 })
+  await page.goto('/')
+  await login(page, 'AUDITOR')
+  await page.getByRole('button', { name: '后端操作', exact: true }).click()
+  await page.getByRole('button', { name: '检查目录影响' }).click()
+  const dialog = page.getByRole('dialog', { name: '连接器变更影响' })
+  await dialog.getByLabel('连接器预检报告 JSON').setInputFiles({
+    name: 'connectors-report.json', mimeType: 'application/json', buffer: Buffer.from(stdout),
+  })
+  await dialog.getByRole('button', { name: '检查活动发布' }).click()
+  const open = dialog.getByRole('button', { name: '打开服务 release-inspection', exact: true })
+  for (let pageNumber = 0; pageNumber < 10; pageNumber++) {
+    await expect(dialog.getByRole('status')).toContainText('已检查')
+    if (await open.isVisible()) break
+    const next = dialog.getByRole('button', { name: '继续检查下一页' })
+    await expect(next).toBeEnabled()
+    const scanned = await dialog.getByRole('status').textContent()
+    await next.click()
+    await expect(dialog.getByRole('status')).not.toHaveText(scanned ?? '')
+  }
+  const service = dialog.locator('section').filter({ hasText: 'release-inspection' })
+  await expect(service.getByRole('cell', { name: '候选目录缺少操作' })).toBeVisible()
+  const downloaded = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: '下载影响报告' }).click()
+  const report = JSON.parse(readFileSync(await (await downloaded).path(), 'utf8'))
+  expect(report).toMatchObject({ tenant: 'acme', items: expect.arrayContaining([expect.objectContaining({
+    service: 'release-inspection', capabilities: expect.arrayContaining([expect.objectContaining({ key: 'server_disk_usage' })]),
+  })]) })
+  await open.click()
+  await expect(page.getByRole('heading', { name: 'Release smoke', exact: true })).toBeVisible()
+})
+
 test('审核人从跨服务审批批准工单，Agent 以同一请求标识完成写入', async ({ page, request }) => {
   const suffix = randomUUID().slice(0, 8)
   const slug = 'ui-maintenance-' + suffix

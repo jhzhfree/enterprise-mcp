@@ -176,6 +176,24 @@ def check_adapter(client, work):
     print("Verified signed path and query bindings against the independent HTTPS adapter in both protocols.", flush=True)
 
 
+def check_adapter_impact(client, work):
+    auditor = keys(work)["AUDITOR"]
+    matched = json.loads((work / "connectors-report.json").read_text())
+    candidate = json.loads((work / "candidate-connectors-report.json").read_text())
+    route = "/operations/impact?after=adapter"
+    current = client.admin(auditor, "POST", route, matched)
+    if any(item["service"] == ADAPTER_SERVICE for item in current["items"]):
+        raise RuntimeError("A matching catalog unexpectedly affected the published adapter.")
+    preview = client.admin(auditor, "POST", route, candidate)
+    adapter = next((item for item in preview["items"] if item["service"] == ADAPTER_SERVICE), None)
+    if not adapter or adapter["version"] != "1.0.0" or adapter["capabilities"] != [{
+        "kind": "TOOL", "key": "adapter_disk_path", "operation": "inventory_disk_read",
+        "reason": "FINGERPRINT_CHANGED", "currentBindingAvailable": True,
+    }]:
+        raise RuntimeError("The candidate catalog impact did not identify the published binding.")
+    print("Verified a real offline connector report against the active adapter release.", flush=True)
+
+
 def check_onboarding(client, author, release_id):
     service = f"/services/{SERVICE}"
     profile = client.admin(author, "GET", service + "/connection-profile")
@@ -281,7 +299,7 @@ def load_test(urls, context, key, seconds, rate):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=["seed", "check", "adapter-seed", "adapter-check", "outage", "load"])
+    parser.add_argument("stage", choices=["seed", "check", "adapter-seed", "adapter-check", "adapter-impact", "outage", "load"])
     parser.add_argument("url")
     parser.add_argument("working_directory", type=Path)
     parser.add_argument("--ca")
@@ -303,6 +321,8 @@ def main():
         check_adapter(client, work)
     elif options.stage == "adapter-check":
         check_adapter(client, work)
+    elif options.stage == "adapter-impact":
+        check_adapter_impact(client, work)
     elif options.stage == "outage":
         state = json.loads((work / STATE_FILE).read_text())
         client.send("GET", "/livez")

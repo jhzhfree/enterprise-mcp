@@ -56,7 +56,7 @@ unset EMP_AGENT_KEY
 
 在 **发布管理** 查看目标版本的契约风险、操作绑定状态和已授权 Agent 数量，并可下载发布影响报告。[版本影响说明](docs/integration.md#发布前核对版本影响)
 
-部署侧可用 `check-connectors` 离线检查连接器目录、秘密绑定及操作指纹变化。[连接器预检](docs/production.md#上线前检查连接器目录)
+部署侧可用 `check-connectors` 离线检查连接器目录、秘密绑定及操作指纹变化，再在 **后端操作 → 检查目录影响** 上传报告，定位当前租户受影响的活动发布。[连接器预检](docs/production.md#上线前检查连接器目录)
 
 ## 自动验证
 

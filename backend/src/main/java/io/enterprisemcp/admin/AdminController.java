@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.enterprisemcp.config.PublicEndpoints;
 import io.enterprisemcp.domain.AuditFilter;
 import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.ConnectorCatalogReport;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.runtime.OpenApiDrafts;
@@ -27,9 +28,11 @@ public class AdminController {
     private final PublicEndpoints endpoints;
     private final OpenApiDrafts openApiDrafts;
     private final ConnectionProfiles profiles;
+    private final ConnectorImpacts connectorImpacts;
 
     public AdminController(PublisherAdmin admin, PublisherStore store, OperationCatalog catalog, OAuthAuthorities authorities,
-                           PublicEndpoints endpoints, OpenApiDrafts openApiDrafts, ConnectionProfiles profiles) {
+                           PublicEndpoints endpoints, OpenApiDrafts openApiDrafts, ConnectionProfiles profiles,
+                           ConnectorImpacts connectorImpacts) {
         this.admin = admin;
         this.store = store;
         this.catalog = catalog;
@@ -37,6 +40,7 @@ public class AdminController {
         this.endpoints = endpoints;
         this.openApiDrafts = openApiDrafts;
         this.profiles = profiles;
+        this.connectorImpacts = connectorImpacts;
     }
 
     record Envelope(Object data, String requestId) {}
@@ -123,6 +127,13 @@ public class AdminController {
     @GetMapping("/operations")
     Envelope operations(HttpServletRequest request) {
         return answer(request, catalog.visible(tenant(request)));
+    }
+
+    @PostMapping(value = "/operations/impact", consumes = "application/json")
+    Envelope connectorImpact(HttpServletRequest request, @RequestBody ConnectorCatalogReport report,
+                             @RequestParam(defaultValue = "") String after, @RequestParam(defaultValue = "20") int limit) {
+        cursor(after, Checks::slug);
+        return answer(request, connectorImpacts.preview(actor(request), report, after, count(limit)));
     }
 
     @GetMapping("/services/{slug}/releases")

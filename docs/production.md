@@ -34,7 +34,7 @@ docker compose --env-file publisher.env -f deploy/compose.yaml up -d
 ```sh
 java -jar enterprise-mcp.jar check-connectors \
   --catalog=connectors.json --secrets-dir=./publisher-secrets \
-  --baseline=connectors-current.json
+  --baseline=connectors-current.json > connectors-report.json
 ```
 
 也可由 Compose 复用实际配置路径和秘密挂载。
@@ -45,7 +45,11 @@ docker compose --env-file publisher.env -f deploy/compose.yaml run --rm --no-dep
 
 省略选项时会读取 `EMP_CONNECTORS_FILE`、`EMP_ENABLE_WRITES` 和可用的 `/run/secrets`。连接器凭证可通过进程环境或秘密目录提供。用 `--writes=true` 或 `--writes=false` 预演候选写入开关，必要时用 `--baseline-writes` 指定基准开关。
 
-命令输出 JSON，`issues` 给出有问题的目录、从 1 开始的条目编号和原因。校验失败时退出码为 1。比对时，候选目录校验当前秘密绑定，基准目录按定义计算指纹。`changes` 标出新增、移除和指纹改变的操作及租户范围。移除或变更操作后，可用发布影响报告核对对应的业务版本并安排重新审核。[发布影响检查](integration.md#发布前核对版本影响)
+命令输出 JSON，`issues` 给出有问题的目录、从 1 开始的条目编号和原因。校验失败时退出码为 1。比对时，候选目录校验当前秘密绑定，基准目录按定义计算指纹。`changes` 标出新增、移除和指纹改变的操作及租户范围。
+
+将成功生成的完整候选报告上传到 **后端操作 → 检查目录影响**。系统核对当前租户的活动发布，列出受影响的服务、版本、工具和资源模板。报告包含当前绑定状态，也覆盖拥有活动发布的停用服务。可直接打开对应服务安排重新审核。[发布影响检查](integration.md#发布前核对版本影响)
+
+部署自动化可使用管理身份将同一份报告 POST 到 `/api/admin/v1/operations/impact`。按 `nextCursor` 续查直至返回 `null`。即使当前页无受影响的服务，也可能还有后续页。每页按请求当时的活动发布核对，结果记录受影响服务的激活序号。[管理 API 契约](openapi.yaml)
 
 ## 企业身份提供方
 

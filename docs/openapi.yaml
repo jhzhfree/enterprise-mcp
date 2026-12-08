@@ -434,6 +434,55 @@ paths:
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
+  /operations/impact:
+    post:
+      summary: 检查候选连接器目录对活动发布的影响
+      description: 接收成功的 check-connectors 报告。按当前管理身份的租户分页检查已发布服务，包括停用服务。
+      parameters:
+      - name: after
+        in: query
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+        description: 上一页的 nextCursor。继续检查时提交同一份报告。
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+        description: 每页检查的已发布服务数。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectorCatalogReport'
+      responses:
+        '200':
+          description: 当前页的连接器影响摘要
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ConnectorImpact'
+                  requestId:
+                    type: string
+                    format: uuid
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /services/{slug}/releases:
     get:
       summary: 列出最近候选及历史版本
@@ -1898,6 +1947,115 @@ components:
       - outputFields
       - approvalRequired
       - bodyArguments
+    ConnectorCatalogReport:
+      type: object
+      required: [ok, writesEnabled, operations, issues]
+      additionalProperties: false
+      properties:
+        ok:
+          const: true
+        writesEnabled:
+          type: boolean
+        operations:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [entry, key, state, tenants, fingerprint]
+            additionalProperties: false
+            properties:
+              entry:
+                type: integer
+                minimum: 1
+                maximum: 100
+              key:
+                type: [string, 'null']
+                pattern: ^[a-z][a-z0-9_]{1,63}$
+              state:
+                type: string
+                enum: [CHECKED, DISABLED_WRITE]
+              tenants:
+                type: array
+                items:
+                  type: string
+                  pattern: ^[a-z][a-z0-9-]{2,62}$
+              fingerprint:
+                type: [string, 'null']
+                pattern: ^[0-9a-f]{64}$
+        changes:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              change:
+                type: string
+                enum: [ADDED, REMOVED, CHANGED]
+              previousTenants:
+                type: array
+                items:
+                  type: string
+              currentTenants:
+                type: array
+                items:
+                  type: string
+        issues:
+          type: array
+          maxItems: 0
+    ConnectorImpact:
+      type: object
+      required: [tenant, checkedServices, items, nextCursor]
+      properties:
+        tenant:
+          type: string
+        checkedServices:
+          type: integer
+          minimum: 0
+          description: 本页检查的服务数，包括未受影响的服务。
+        nextCursor:
+          type: [string, 'null']
+          description: 最后一个已检查服务的标识，可在本页 items 为空时返回。
+        items:
+          type: array
+          items:
+            type: object
+            required: [service, name, releaseId, version, activationEpoch, suspended, capabilities]
+            properties:
+              service:
+                type: string
+              name:
+                type: string
+              releaseId:
+                type: string
+                format: uuid
+              version:
+                type: string
+              activationEpoch:
+                type: integer
+                format: int64
+                minimum: 0
+              suspended:
+                type: boolean
+              capabilities:
+                type: array
+                items:
+                  type: object
+                  required: [kind, key, operation, reason, currentBindingAvailable]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [TOOL, TEMPLATE]
+                    key:
+                      type: string
+                    operation:
+                      type: string
+                    reason:
+                      type: string
+                      enum: [MISSING_OPERATION, DISABLED_WRITE, TENANT_UNAVAILABLE, FINGERPRINT_CHANGED, MISSING_FROZEN_BINDING]
+                    currentBindingAvailable:
+                      type: boolean
+                      description: 活动版本的操作指纹与当前运行目录匹配。
     TestReport:
       type: object
       properties:

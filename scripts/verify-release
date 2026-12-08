@@ -223,11 +223,14 @@ start_adapter
 emp_stage='publisher image build'
 docker build -q -t "$emp_image" .
 emp_stage='offline connector catalog check'
-docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --env EMP_CONNECTORS_FILE=/opt/emp/connectors.json \
-    --mount "type=bind,src=$emp_run/app-tls/adapter.connectors.json,dst=/opt/emp/connectors.json,readonly" \
-    --mount "type=bind,src=$emp_run/container-secrets,dst=/run/secrets,readonly" \
-    "$emp_image" check-connectors --baseline=/opt/emp/connectors.json >"$emp_run/connectors-report.json"
+check_connectors() {
+    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --env EMP_CONNECTORS_FILE=/opt/emp/connectors.json \
+        --mount "type=bind,src=$1,dst=/opt/emp/connectors.json,readonly" \
+        --mount "type=bind,src=$emp_run/container-secrets,dst=/run/secrets,readonly" \
+        "$emp_image" check-connectors --baseline=/opt/emp/connectors.json >"$2"
+}
+check_connectors "$emp_run/app-tls/adapter.connectors.json" "$emp_run/connectors-report.json"
 python3 - "$emp_run/connectors-report.json" <<'PYTHON'
 import json
 from pathlib import Path
@@ -240,6 +243,19 @@ assert {entry["key"] for entry in report["operations"] if entry["state"] == "CHE
 }
 print("Verified the mounted connector catalog and secrets with networking disabled.")
 PYTHON
+python3 - "$emp_run" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+work = Path(sys.argv[1])
+candidate = json.loads((work / "app-tls/adapter.connectors.json").read_text())
+next(entry for entry in candidate if entry["key"] == "inventory_disk_read")["timeoutMs"] = 2200
+file = work / "candidate.connectors.json"
+file.write_text(json.dumps(candidate))
+file.chmod(0o444)
+PYTHON
+check_connectors "$emp_run/candidate.connectors.json" "$emp_run/candidate-connectors-report.json"
 emp_port="$(free_port)"
 emp_https="https://localhost:$emp_port"
 export EMP_IMAGE="$emp_image" EMP_PUBLIC_ORIGIN="$emp_https" EMP_NETWORK="$emp_name"
@@ -258,6 +274,8 @@ emp_stage='published capabilities and console over HTTPS'
 python3 scripts/release-smoke.py check "$emp_https" "$emp_run" --ca "$emp_ca" --modern
 emp_stage='registered upstream invocation over HTTPS'
 python3 scripts/release-smoke.py adapter-seed "$emp_https" "$emp_run" --ca "$emp_ca"
+emp_stage='connector impact of a checked candidate catalog'
+python3 scripts/release-smoke.py adapter-impact "$emp_https" "$emp_run" --ca "$emp_ca"
 emp_stage='published capabilities and console over HTTPS'
 PYTHONPATH="$PWD/integrations/python/client" EMP_E2E_URL="$emp_https" \
     EMP_CLIENT_TEST_STATE="$emp_run/release-smoke.json" EMP_CLIENT_TEST_CA="$emp_ca" \
@@ -301,4 +319,5 @@ EMP_PUBLIC_ORIGIN="$emp_restore" compose_up "$emp_name-restore" "$emp_restore_po
 wait_http "$emp_restore/readyz" 200
 python3 scripts/release-smoke.py check "$emp_restore" "$emp_run" --ca "$emp_ca" --modern
 python3 scripts/release-smoke.py adapter-check "$emp_restore" "$emp_run" --ca "$emp_ca"
+python3 scripts/release-smoke.py adapter-impact "$emp_restore" "$emp_run" --ca "$emp_ca"
 printf 'Verified MySQL outage recovery and logical backup restoration into a separate database.\n'

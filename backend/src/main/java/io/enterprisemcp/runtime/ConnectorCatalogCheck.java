@@ -6,6 +6,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.enterprisemcp.config.JsonSupport;
 import io.enterprisemcp.domain.Checks;
+import io.enterprisemcp.domain.ConnectorCatalogReport;
+import io.enterprisemcp.domain.ConnectorCatalogReport.Change;
+import io.enterprisemcp.domain.ConnectorCatalogReport.Entry;
+import io.enterprisemcp.domain.ConnectorCatalogReport.Issue;
+import io.enterprisemcp.domain.ConnectorCatalogReport.State;
 import io.enterprisemcp.domain.Problem;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -34,19 +39,12 @@ public final class ConnectorCatalogCheck {
             The JSON report uses exit code 0 for a valid check and 1 for configuration errors.
             """;
 
-    private record Issue(String input, Integer entry, String key, String code, String message) {}
-    private enum State { CHECKED, DISABLED_WRITE }
-    private record Entry(int entry, String key, State state, List<String> tenants, String fingerprint) {}
-    private record Change(String key, String change, List<String> previousTenants, List<String> currentTenants) {}
     private record Scan(List<Entry> operations, List<Issue> issues) {
         Map<String, Entry> enabled() {
             return operations.stream().filter(entry -> entry.state() == State.CHECKED)
                     .collect(Collectors.toMap(Entry::key, entry -> entry));
         }
     }
-    private record Report(boolean ok, boolean writesEnabled, List<Entry> operations,
-                          List<Change> changes, List<Issue> issues) {}
-
     private final ConfigurableEnvironment environment;
     private final ObjectMapper mapper = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
     private final JsonSupport json = new JsonSupport(mapper);
@@ -66,7 +64,7 @@ public final class ConnectorCatalogCheck {
             return 0;
         }
         var check = new ConnectorCatalogCheck(environment);
-        Report report;
+        ConnectorCatalogReport report;
         try {
             report = check.report(options(args));
         } catch (Problem problem) {
@@ -95,7 +93,7 @@ public final class ConnectorCatalogCheck {
         return options;
     }
 
-    private Report report(Map<String, String> options) {
+    private ConnectorCatalogReport report(Map<String, String> options) {
         environment.setConversionService(new ApplicationConversionService());
         Path secrets = Path.of(options.getOrDefault("secrets-dir", "/run/secrets"));
         if (options.containsKey("secrets-dir") || Files.exists(secrets)) {
@@ -116,7 +114,7 @@ public final class ConnectorCatalogCheck {
         List<Issue> issues = new ArrayList<>(candidate.issues());
         issues.addAll(previous.issues());
         List<Change> changes = issues.isEmpty() && baseline != null ? compare(previous.enabled(), candidate.enabled()) : List.of();
-        return new Report(issues.isEmpty(), writes, candidate.operations(), changes, issues);
+        return new ConnectorCatalogReport(issues.isEmpty(), writes, candidate.operations(), changes, issues);
     }
 
     private static boolean writeFlag(String value) {
@@ -124,8 +122,8 @@ public final class ConnectorCatalogCheck {
         return Boolean.parseBoolean(value);
     }
 
-    private static Report failedOptions(String detail) {
-        return new Report(false, false, List.of(), List.of(),
+    private static ConnectorCatalogReport failedOptions(String detail) {
+        return new ConnectorCatalogReport(false, false, List.of(), List.of(),
                 List.of(new Issue("options", null, null, "INVALID_OPTIONS", detail)));
     }
 

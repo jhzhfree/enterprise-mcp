@@ -413,6 +413,72 @@ class PublisherFlowTest {
     }
 
     @Test
+    void connectorImpactUsesActiveManifestsAndPagesThroughUnaffectedServices() throws Exception {
+        String prefix = slug("catalog-impact");
+        String unaffected = prefix + "-a";
+        String affected = prefix + "-b";
+        String unpublished = prefix + "-c";
+        setupDraft(author, unaffected, "guide",
+                List.of(Map.of("kind", "RESOURCE", "key", RESOURCE, "title", "Guide", "text", "guide")));
+        publish(author, reviewer, unaffected, "1.0.0", 1, 0);
+        setupDraft(author, affected, "guide", List.of(tool(TOOL), writeTool(),
+                Map.of("kind", "TEMPLATE", "key", TEMPLATE, "title", "Asset details", "operation", DemoInventory.OPERATION,
+                        "outputSchema", OUTPUT, "sampleAsset", ASSET)));
+        var active = publish(author, reviewer, affected, "1.0.0", 1, 0);
+        data(reviewer, "PUT", MANAGE + affected + "/suspension",
+                Map.of("suspended", true, "reason", "Fixture maintenance"), 200);
+        save(author, affected, 1, "", List.of(tool("draft_only")), 200);
+        setupDraft(author, unpublished, "", List.of(tool("unpublished_tool")));
+        setupDraft(novaAuthor, affected, "", List.of(tool("nova_only")));
+        publish(novaAuthor, novaReviewer, affected, "2.0.0", 1, 0);
+
+        ObjectNode report = mapper.createObjectNode().put("ok", true).put("writesEnabled", false);
+        var operations = report.putArray("operations");
+        var read = operations.addObject().put("entry", 1).put("key", DemoInventory.OPERATION)
+                .put("state", "CHECKED").put("fingerprint", "0".repeat(64));
+        read.putArray("tenants").add("acme");
+        operations.addObject().put("entry", 2).put("key", DemoInventory.WRITE_OPERATION).put("state", "DISABLED_WRITE")
+                .putNull("fingerprint").putArray("tenants");
+        report.putArray("changes");
+        report.putArray("issues");
+        String route = "/operations/impact";
+        int upstreamRequests = demo.requestCount();
+
+        request(port, agent(author).secret(), "POST", API + route, report, 403);
+        request(port, null, "POST", API + route, report, 401);
+        var invalid = report.deepCopy().put("ok", false);
+        request(port, auditor, "POST", API + route, invalid, 422);
+
+        var first = data(auditor, "POST", route + "?limit=1&after=" + prefix, report, 200);
+        assertThat(first.path("checkedServices").asInt()).isEqualTo(1);
+        assertThat(first.path("items")).isEmpty();
+        assertThat(first.path("nextCursor").asText()).isEqualTo(unaffected);
+        var second = data(auditor, "POST", route + "?limit=1&after=" + unaffected, report, 200);
+        var item = second.path("items").get(0);
+        assertThat(item.path("service").asText()).isEqualTo(affected);
+        assertThat(item.path("releaseId")).isEqualTo(active.path("id"));
+        assertThat(item.path("version").asText()).isEqualTo("1.0.0");
+        assertThat(item.path("suspended").asBoolean()).isTrue();
+        assertThat(item.path("capabilities").findValuesAsText("key")).containsExactlyInAnyOrder(TOOL, WRITE_TOOL, TEMPLATE);
+        assertThat(item.path("capabilities").findValuesAsText("reason"))
+                .containsExactlyInAnyOrder("FINGERPRINT_CHANGED", "DISABLED_WRITE", "FINGERPRINT_CHANGED");
+        assertThat(item.at("/capabilities/0/currentBindingAvailable").asBoolean()).isTrue();
+
+        var other = data(novaReviewer, "POST", route + "?limit=1&after=" + prefix, report, 200);
+        assertThat(other.path("tenant").asText()).isEqualTo("nova");
+        assertThat(other.at("/items/0/version").asText()).isEqualTo("2.0.0");
+        assertThat(other.at("/items/0/capabilities/0/reason").asText()).isEqualTo("TENANT_UNAVAILABLE");
+        assertThat(other.at("/items/0/capabilities/0/key").asText()).isEqualTo("nova_only");
+
+        String fingerprint = data(author, "GET", releasePath(affected, active), null, 200)
+                .path("manifest").path("operationFingerprints").path(DemoInventory.OPERATION).asText();
+        read.put("fingerprint", fingerprint);
+        var compatible = data(auditor, "POST", route + "?limit=1&after=" + unaffected, report, 200);
+        assertThat(compatible.at("/items/0/capabilities").findValuesAsText("key")).containsExactly(WRITE_TOOL);
+        assertThat(demo.requestCount()).isEqualTo(upstreamRequests);
+    }
+
+    @Test
     void grantsAndAssetScopeAreRecheckedBeforeAnyDownstreamRequest() throws Exception {
         String service = slug("access");
         setupDraft(author, service, "guide", sampleCapabilities(false));

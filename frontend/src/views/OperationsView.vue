@@ -2,10 +2,13 @@
 import { onMounted, ref } from 'vue'
 import { Boxes, LockKeyhole } from '@lucide/vue'
 import { type Api, describeError } from '../api'
+import ConnectorImpactDialog from '../components/ConnectorImpactDialog.vue'
 import type { Operation } from '../types'
 
 const props = defineProps<{ api: Api }>()
+const emit = defineEmits<{ open: [service: string] }>()
 const operations = ref<Operation[]>([])
+const showImpact = ref(false)
 const error = ref('')
 const loading = ref(true)
 onMounted(async () => {
@@ -20,7 +23,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="page-heading"><div><h1>后端操作</h1><p>当前租户可以绑定的预登记业务操作。</p></div></div>
+  <div class="page-heading">
+    <div><h1>后端操作</h1><p>当前租户可以绑定的预登记业务操作。</p></div>
+    <button type="button" class="secondary" @click="showImpact = true">检查目录影响</button>
+  </div>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
   <div v-if="operations.length" class="operation-grid">
     <article v-for="operation in operations" :key="operation.key" class="panel operation-card">
@@ -34,4 +40,5 @@ onMounted(async () => {
     </article>
   </div>
   <section v-else class="panel empty"><Boxes :size="25" /><h3>{{ loading ? '正在加载…' : '无可用操作' }}</h3></section>
+  <ConnectorImpactDialog v-if="showImpact" :api="api" @close="showImpact = false" @open="emit('open', $event)" />
 </template>

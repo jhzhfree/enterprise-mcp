@@ -40,6 +40,8 @@ public class PublisherStore {
 
     public record Credential(Actor actor, byte[] digest) {}
     public record ServicePointer(String releaseId, long activationEpoch, long policyEpoch, boolean suspended) {}
+    public record ActiveManifest(String service, String releaseId, String version, long activationEpoch,
+                                 boolean suspended, Manifest manifest) {}
 
     public Credential credential(String id) {
         return first(jdbc.query("""
@@ -138,6 +140,16 @@ public class PublisherStore {
                 tenant, after, limit);
     }
 
+    public List<ActiveManifest> activeManifests(String tenant, String after, int limit) {
+        return jdbc.query("""
+                SELECT s.slug, s.activation_epoch, s.suspended, r.id, r.version, r.manifest, r.manifest_hash
+                FROM emp_service s JOIN emp_release r
+                  ON (s.tenant,s.slug,s.active_release)=(r.tenant,r.service,r.id)
+                WHERE s.tenant=? AND s.slug>? ORDER BY s.slug LIMIT ?
+                """, (rs, row) -> new ActiveManifest(rs.getString("slug"), rs.getString("id"), rs.getString("version"),
+                rs.getLong("activation_epoch"), rs.getBoolean("suspended"), checkedManifest(rs)), tenant, after, limit);
+    }
+
     public ServicePointer pointer(String tenant, String slug) {
         return pointer(tenant, slug, false);
     }
@@ -217,13 +229,16 @@ public class PublisherStore {
     }
 
     public FrozenRelease frozen(String tenant, String service, String id) {
-        FrozenRelease frozen = require(jdbc.query(RELEASES + " WHERE r.tenant=? AND r.service=? AND r.id=?",
-                (rs, row) -> new FrozenRelease(mapRelease(rs, row),
-                        json.stored(rs.getString("manifest"), Manifest.class)), tenant, service, id));
-        if (!json.hash(frozen.manifest()).equals(frozen.release().manifestHash())) {
+        return require(jdbc.query(RELEASES + " WHERE r.tenant=? AND r.service=? AND r.id=?",
+                (rs, row) -> new FrozenRelease(mapRelease(rs, row), checkedManifest(rs)), tenant, service, id));
+    }
+
+    private Manifest checkedManifest(ResultSet rs) throws SQLException {
+        Manifest manifest = json.stored(rs.getString("manifest"), Manifest.class);
+        if (!json.hash(manifest).equals(rs.getString("manifest_hash"))) {
             throw new IllegalStateException("Stored release manifest failed integrity validation");
         }
-        return frozen;
+        return manifest;
     }
 
     public List<Release> releases(String tenant, String service, int limit) {
