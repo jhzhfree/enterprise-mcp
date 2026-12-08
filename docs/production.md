@@ -27,6 +27,26 @@ docker compose --env-file publisher.env -f deploy/compose.yaml up -d
 
 生产预检拒绝关闭 TLS、未开启证书主机名验证的 JDBC 连接、在 JDBC URL 中携带凭证、重叠的管理端口和已启用的演示模块。对外发布者负责入口 ACL、域名、并发限额以及企业证书的签发和轮换。
 
+### 上线前检查连接器目录
+
+当前源码构建的 Publisher 支持 `check-connectors`。运行模式只读取目录和秘密绑定，可在新部署启动前用于本地、容器或 CI。校验采用正式启动时的目标地址、资产绑定、请求映射和凭证规则。
+
+```sh
+java -jar enterprise-mcp.jar check-connectors \
+  --catalog=connectors.json --secrets-dir=./publisher-secrets \
+  --baseline=connectors-current.json
+```
+
+也可由 Compose 复用实际配置路径和秘密挂载。
+
+```sh
+docker compose --env-file publisher.env -f deploy/compose.yaml run --rm --no-deps publisher check-connectors
+```
+
+省略选项时会读取 `EMP_CONNECTORS_FILE`、`EMP_ENABLE_WRITES` 和可用的 `/run/secrets`。连接器凭证可通过进程环境或秘密目录提供。用 `--writes=true` 或 `--writes=false` 预演候选写入开关，必要时用 `--baseline-writes` 指定基准开关。
+
+命令输出 JSON，`issues` 给出有问题的目录、从 1 开始的条目编号和原因。校验失败时退出码为 1。比对时，候选目录校验当前秘密绑定，基准目录按定义计算指纹。`changes` 标出新增、移除和指纹改变的操作及租户范围。移除或变更操作后，可用发布影响报告核对对应的业务版本并安排重新审核。[发布影响检查](integration.md#发布前核对版本影响)
+
 ## 企业身份提供方
 
 `EMP_OAUTH_CONFIG_FILE` 指向仅由部署者维护的 JSON 目录。每个发行方绑定一个租户；令牌必须来自允许的 `clientIds`。

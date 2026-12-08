@@ -222,6 +222,24 @@ emp_stage='independent HTTPS adapter startup'
 start_adapter
 emp_stage='publisher image build'
 docker build -q -t "$emp_image" .
+emp_stage='offline connector catalog check'
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --env EMP_CONNECTORS_FILE=/opt/emp/connectors.json \
+    --mount "type=bind,src=$emp_run/app-tls/adapter.connectors.json,dst=/opt/emp/connectors.json,readonly" \
+    --mount "type=bind,src=$emp_run/container-secrets,dst=/run/secrets,readonly" \
+    "$emp_image" check-connectors --baseline=/opt/emp/connectors.json >"$emp_run/connectors-report.json"
+python3 - "$emp_run/connectors-report.json" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+report = json.loads(Path(sys.argv[1]).read_text())
+assert report["ok"] and not report["issues"] and not report["changes"]
+assert {entry["key"] for entry in report["operations"] if entry["state"] == "CHECKED"} == {
+    "inventory_disk_read", "inventory_disk_lookup",
+}
+print("Verified the mounted connector catalog and secrets with networking disabled.")
+PYTHON
 emp_port="$(free_port)"
 emp_https="https://localhost:$emp_port"
 export EMP_IMAGE="$emp_image" EMP_PUBLIC_ORIGIN="$emp_https" EMP_NETWORK="$emp_name"

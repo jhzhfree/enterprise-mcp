@@ -80,18 +80,19 @@ public class JsonSupport {
         return value.isNumber() ? DecimalNode.valueOf(value.decimalValue().stripTrailingZeros()) : value;
     }
 
+    public static void configureReadLimits(ObjectMapper mapper) {
+        mapper.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS);
+        mapper.getFactory().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION.mappedFeature());
+        mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
+                .maxNestingDepth(32).maxStringLength(65536).maxNumberLength(80).build());
+    }
+
     @Configuration(proxyBeanMethods = false)
     static class Limits {
         @Bean
         Jackson2ObjectMapperBuilderCustomizer jsonLimits() {
-            return builder -> builder.featuresToEnable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
-                    DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
-                    DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
-                    .postConfigurer(mapper -> {
-                        mapper.getFactory().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION.mappedFeature());
-                        mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
-                                .maxNestingDepth(32).maxStringLength(65536).maxNumberLength(80).build());
-                    });
+            return builder -> builder.postConfigurer(JsonSupport::configureReadLimits);
         }
     }
 }

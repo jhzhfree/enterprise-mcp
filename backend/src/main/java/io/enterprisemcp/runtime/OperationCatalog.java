@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
@@ -52,12 +53,9 @@ public class OperationCatalog {
                                 boolean approvalRequired, Set<String> bodyArguments) {}
 
     private final Map<String, Operation> operations;
-    private final Environment environment;
-
     public OperationCatalog(ObjectMapper mapper, JsonSupport json, DemoInventory demo, Environment environment,
                             @Value("${EMP_CONNECTORS_FILE:}") String file,
                             @Value("${EMP_ENABLE_WRITES:false}") boolean writesEnabled) throws IOException {
-        this.environment = environment;
         Map<String, Operation> loaded = new HashMap<>();
         if (demo.enabled()) {
             registerDemo(loaded, demo, demo.operation(), json);
@@ -79,7 +77,7 @@ public class OperationCatalog {
                 if (definition.writes() && !writesEnabled) {
                     continue;
                 }
-                Operation operation = load(definition, json);
+                Operation operation = validate(definition, json).bind(environment::getProperty);
                 Checks.demand(loaded.putIfAbsent(definition.key(), operation) == null, "Duplicate operation key.");
             }
         }
@@ -126,7 +124,7 @@ public class OperationCatalog {
                 && operation.fingerprint().equals(expected);
     }
 
-    private Operation load(Definition definition, JsonSupport json) {
+    static CheckedOperation validate(Definition definition, JsonSupport json) {
         Checks.demand(Checks.name(definition.key()), "Invalid operation key.");
         Checks.text(definition.title(), 120, "Operation title");
         Checks.demand(definition.tenants() != null && !definition.tenants().isEmpty()
@@ -156,15 +154,30 @@ public class OperationCatalog {
         Checks.demand(definition.fixture() != null && definition.fixture().isObject(), "An operation test fixture is required.");
         URI origin = checkedOrigin(definition.origin());
         InetAddress address = checkedAddress(origin.getHost(), definition.pinnedIpv4(), definition.allowPrivate());
-        String assertionSecret = readRef(definition.assertionKeyEnv());
-        String credential = definition.credentialEnv() == null ? null : readRef(definition.credentialEnv());
-        Checks.demand(credential == null || credential.matches("[A-Za-z0-9._~+/=-]{1,4096}"),
-                "The operation credential must be a valid bearer value.");
-        return new Operation(definition, origin, address, fingerprint(json, definition),
-                Credentials.secretBytes(assertionSecret), credential);
+        checkRef(definition.assertionKeyEnv());
+        if (definition.credentialEnv() != null) {
+            checkRef(definition.credentialEnv());
+        }
+        return new CheckedOperation(definition, origin, address, fingerprint(json, definition));
     }
 
-    private String fingerprint(JsonSupport json, Definition definition) {
+    record CheckedOperation(Definition definition, URI origin, InetAddress address, String fingerprint) {
+        Operation bind(Function<String, String> secrets) {
+            String assertionSecret = readRef(secrets, definition.assertionKeyEnv());
+            String credential = definition.credentialEnv() == null ? null : readRef(secrets, definition.credentialEnv());
+            Checks.demand(credential == null || credential.matches("[A-Za-z0-9._~+/=-]{1,4096}"),
+                    "The operation credential must be a valid bearer value.");
+            byte[] key;
+            try {
+                key = Credentials.secretBytes(assertionSecret);
+            } catch (IllegalStateException e) {
+                throw Problem.invalid("The operation assertion key must be base64url-encoded and 32 bytes.");
+            }
+            return new Operation(definition, origin, address, fingerprint, key, credential);
+        }
+    }
+
+    private static String fingerprint(JsonSupport json, Definition definition) {
         Definition stable = new Definition(definition.key(), definition.title(), new TreeSet<>(definition.tenants()),
                 definition.origin(), definition.pinnedIpv4(), definition.allowPrivate(), definition.path(),
                 definition.query(), definition.output(), definition.assertionKeyEnv(), definition.credentialEnv(),
@@ -211,10 +224,18 @@ public class OperationCatalog {
         }
     }
 
-    private String readRef(String ref) {
+    private static void checkRef(String ref) {
         Checks.demand(ref != null && ENV.matcher(ref).matches(), "Invalid operation secret reference.");
-        String value = environment.getProperty(ref);
-        Checks.demand(value != null && !value.isBlank(), "An operation secret binding is missing.");
+    }
+
+    private static String readRef(Function<String, String> secrets, String ref) {
+        String value;
+        try {
+            value = secrets.apply(ref);
+        } catch (RuntimeException e) {
+            throw Problem.invalid("The operation secret binding " + ref + " could not be read.");
+        }
+        Checks.demand(value != null && !value.isBlank(), "The operation secret binding " + ref + " is missing.");
         return value;
     }
 }

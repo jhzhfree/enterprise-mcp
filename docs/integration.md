@@ -177,7 +177,7 @@ emp-mcp-python check --profile connection.json --expect-discovery discovery.json
 
 路径型绑定在 `path` 中使用 `{asset}`。查询型绑定使用固定路径和 `assetQuery`，例如 `path=/inventory/assets/disk-usage`、`assetQuery=assetId`。两种方式都把 MCP 工具的必填 `asset_id` 作为授权对象。其他查询参数仍按 `query` 映射。资产查询参数名必须独立，输出中映射的 `asset_id` 须与请求一致。
 
-部署者将连接器 JSON 通过 `EMP_CONNECTORS_FILE` 加载，绑定专用断言密钥。只读 OpenAPI 的 `operationId` 与目录 key 一致，声明确切路径及必填字符串资产参数。已有演示环境中可直接导入查询型 OpenAPI，保存后模拟测试、审核、激活和授权。[查询型连接器](examples/inventory-query.connectors.json) · [查询型 OpenAPI](examples/inventory-query.openapi.json) · [目录配置](deployment.md#可信后端操作示例)
+部署者将连接器 JSON 通过 `EMP_CONNECTORS_FILE` 加载，绑定专用断言密钥。上线前可用 `check-connectors` 离线校验目录与凭证，并检查操作指纹是否变化。只读 OpenAPI 的 `operationId` 与目录 key 一致，声明确切路径及必填字符串资产参数。已有演示环境中可直接导入查询型 OpenAPI，保存后模拟测试、审核、激活和授权。[连接器预检](production.md#上线前检查连接器目录) · [查询型连接器](examples/inventory-query.connectors.json) · [查询型 OpenAPI](examples/inventory-query.openapi.json) · [目录配置](deployment.md#可信后端操作示例)
 
 ### 内嵌处理器与独立适配器
 
