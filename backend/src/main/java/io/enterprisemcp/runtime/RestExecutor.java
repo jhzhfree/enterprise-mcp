@@ -74,14 +74,16 @@ public class RestExecutor {
         }
     }
 
-    public JsonNode execute(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema) {
+    JsonNode execute(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema,
+                     EmployeeAccounts.Execution execution) {
         if (operation.definition().writes()) {
             throw new IllegalStateException("Write operations must use the approval ledger");
         }
-        return exchange(operation, actor, arguments, outputSchema, new HttpGet(target(operation, arguments)), null, null);
+        return exchange(operation, actor, arguments, outputSchema, new HttpGet(target(operation, arguments)), null, null, execution);
     }
 
-    JsonNode executeApproved(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema, String operationId) {
+    JsonNode executeApproved(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema, String operationId,
+                             EmployeeAccounts.Execution execution) {
         if (!operation.definition().writes() || !Checks.uuid(operationId)) {
             throw new IllegalStateException("A reserved write request is required");
         }
@@ -90,7 +92,7 @@ public class RestExecutor {
         request.setEntity(new StringEntity(payload, ContentType.APPLICATION_JSON));
         request.setHeader("Idempotency-Key", operationId);
         return exchange(operation, actor, arguments, outputSchema, request, operationId,
-                IdentityAssertion.bodyHash(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                IdentityAssertion.bodyHash(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)), execution);
     }
 
     JsonNode requestBody(Operation operation, JsonNode arguments) {
@@ -105,12 +107,17 @@ public class RestExecutor {
     }
 
     private JsonNode exchange(Operation operation, Actor actor, JsonNode arguments, JsonNode outputSchema,
-                              HttpUriRequestBase request, String operationId, String bodySha256) {
+                              HttpUriRequestBase request, String operationId, String bodySha256, EmployeeAccounts.Execution execution) {
+        if (operation.delegated() != (execution != null)) {
+            throw new IllegalStateException("The execution account must match the published connection policy");
+        }
         request.setHeader("Accept", "application/json");
         request.setHeader(IdentityAssertion.HEADER, IdentityAssertion.sign(json, operation.assertionKey(), actor,
-                operation.definition().key(), arguments.get("asset_id").textValue(), operationId, bodySha256));
-        if (operation.serviceCredential() != null) {
-            request.setHeader("Authorization", "Bearer " + operation.serviceCredential());
+                operation.definition().key(), arguments.get("asset_id").textValue(), operationId, bodySha256,
+                execution == null ? null : execution.account()));
+        String credential = execution == null ? operation.serviceCredential() : execution.bearer();
+        if (credential != null) {
+            request.setHeader("Authorization", "Bearer " + credential);
         }
         var client = clients.computeIfAbsent(operation.definition().key(), key -> createClient(operation));
         var pending = workers.submit(() -> client.execute(request, response -> {

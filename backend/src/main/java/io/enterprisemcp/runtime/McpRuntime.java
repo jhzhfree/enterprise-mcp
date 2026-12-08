@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.runtime.OperationCatalog.Operation;
 import io.enterprisemcp.runtime.RuntimeSnapshot.View;
 import io.enterprisemcp.store.PublisherStore;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -26,12 +27,13 @@ public class McpRuntime {
     private final Cursors cursors;
     private final ApprovedWrites writes;
     private final MeterRegistry meters;
+    private final EmployeeAccounts accounts;
 
     public record ResourceValue(String uri, String mimeType, String text) {}
 
     public McpRuntime(RuntimeSnapshot snapshots, PublisherStore store, CapabilityContracts contracts,
                       OperationCatalog catalog, RestExecutor rest, Cursors cursors, ApprovedWrites writes,
-                      MeterRegistry meters) {
+                      MeterRegistry meters, EmployeeAccounts accounts) {
         this.snapshots = snapshots;
         this.store = store;
         this.contracts = contracts;
@@ -40,6 +42,7 @@ public class McpRuntime {
         this.cursors = cursors;
         this.writes = writes;
         this.meters = meters;
+        this.accounts = accounts;
     }
 
     public View open(RequestContext request, String tenant, String slug, String action) {
@@ -60,7 +63,8 @@ public class McpRuntime {
         long start = System.nanoTime();
         try {
             List<Capability> visible = view.draft().capabilities().stream()
-                    .filter(capability -> capability.kind() == kind && permissions(view, capability).discover())
+                    .filter(capability -> capability.kind() == kind && permissions(view, capability).discover()
+                            && accounts.discoverable(view.request(), contracts.connectionKey(view.tenant(), capability)))
                     .sorted(Comparator.comparing(Capability::key))
                     .toList();
             List<String> keys = visible.stream().map(Capability::key).toList();
@@ -98,7 +102,7 @@ public class McpRuntime {
                 result = writes.invoke(view, operation, tool, normalized);
             } else {
                 audit(view, "MCP_CALL", target, "STARTED", start);
-                result = rest.execute(operation, view.actor(), normalized, tool.outputSchema());
+                result = readUpstream(view, operation, normalized, tool.outputSchema(), start);
             }
             audit(view, "MCP_CALL", target, "OK", start);
             auditConnection(view, connection, "OK", start);
@@ -137,8 +141,8 @@ public class McpRuntime {
                         audit(view, "MCP_READ", target, "STARTED", start);
                         var operation = catalog.find(view.tenant(), template.operation());
                         connection = operation.connectionKey();
-                        JsonNode result = rest.execute(operation, view.actor(),
-                                CapabilityContracts.assetArguments(asset), template.outputSchema());
+                        JsonNode result = readUpstream(view, operation, CapabilityContracts.assetArguments(asset),
+                                template.outputSchema(), start);
                         audit(view, "MCP_READ", target, "OK", start);
                         auditConnection(view, connection, "OK", start);
                         return new ResourceValue(uri, "application/json", result.toString());
@@ -206,6 +210,15 @@ public class McpRuntime {
         if (!scope.permitsAsset(asset)) {
             throw new Problem(404, "ASSET_UNAVAILABLE", "The requested asset is unavailable.");
         }
+    }
+
+    private JsonNode readUpstream(View view, Operation operation, JsonNode arguments, JsonNode schema, long start) {
+        EmployeeAccounts.Execution execution = null;
+        if (operation.delegated()) {
+            execution = accounts.resolve(view.request(), operation.connectionKey(), arguments.path("asset_id").textValue(), false);
+            audit(view, "MCP_EXECUTION_ACCOUNT", operation.connectionKey() + "/" + execution.account(), "STARTED", start);
+        }
+        return rest.execute(operation, view.actor(), arguments, schema, execution);
     }
 
     private void audit(View view, String action, String target, String result, long start) {

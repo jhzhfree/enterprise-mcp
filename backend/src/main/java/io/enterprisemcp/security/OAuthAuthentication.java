@@ -11,6 +11,7 @@ import com.nimbusds.jwt.SignedJWT;
 import io.enterprisemcp.config.PublicEndpoints;
 import io.enterprisemcp.config.PublicEndpoints.McpRoute;
 import io.enterprisemcp.domain.Models.Actor;
+import io.enterprisemcp.domain.Models.WorkloadPrincipal;
 import io.enterprisemcp.domain.Problem;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -42,7 +43,9 @@ public class OAuthAuthentication {
         this.clock = clock;
     }
 
-    Actor authenticate(String authorization, String proof, String method, String path, McpRoute route) {
+    record Authenticated(Actor actor, WorkloadPrincipal workload) {}
+
+    Authenticated authenticate(String authorization, String proof, String method, String path, McpRoute route) {
         boolean dpop = scheme(authorization, "DPoP ");
         if (!dpop && !scheme(authorization, "Bearer ")) {
             throw invalidToken();
@@ -75,7 +78,9 @@ public class OAuthAuthentication {
             if (actor == null) {
                 throw invalidToken();
             }
-            return actor;
+            WorkloadPrincipal workload = claims.getSubject().equals(claims.getStringClaim("client_id"))
+                    ? new WorkloadPrincipal(authority.issuer(), claims.getSubject()) : null;
+            return new Authenticated(actor, workload);
         } catch (ParseException | JOSEException e) {
             throw invalidToken();
         }

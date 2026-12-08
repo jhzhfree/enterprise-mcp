@@ -45,7 +45,7 @@ final class OAuthFixture {
             config.toFile().deleteOnExit();
             new ObjectMapper().writeValue(config.toFile(), List.of(
                     Map.of("tenant", "acme", "issuer", ISSUER, "jwksFile", jwks.toString(),
-                            "requireDpop", false, "clientIds", List.of("test-mcp")),
+                            "requireDpop", false, "clientIds", List.of("test-mcp", "employee-alice", "employee-bob", "employee-alternate")),
                     Map.of("tenant", "acme", "issuer", DPOP_ISSUER, "jwksFile", jwks.toString(),
                             "requireDpop", true, "clientIds", List.of("test-mcp"))));
             configPath = config.toString();
@@ -63,10 +63,15 @@ final class OAuthFixture {
 
     String access(String issuer, String subject, String audience, String scope, ECKey proof, String type, int expiresIn)
             throws Exception {
+        return accessForClient(issuer, subject, audience, scope, proof, type, expiresIn, "test-mcp");
+    }
+
+    String accessForClient(String issuer, String subject, String audience, String scope, ECKey proof, String type,
+                           int expiresIn, String clientId) throws Exception {
         Instant now = Instant.now();
         var claims = new JWTClaimsSet.Builder().issuer(issuer).subject(subject).audience(audience)
                 .issueTime(Date.from(now.minusSeconds(10))).expirationTime(Date.from(now.plusSeconds(expiresIn)))
-                .jwtID(UUID.randomUUID().toString()).claim("client_id", "test-mcp").claim("scope", scope);
+                .jwtID(UUID.randomUUID().toString()).claim("client_id", clientId).claim("scope", scope);
         if (proof != null) {
             claims.claim("cnf", Map.of("jkt", proof.computeThumbprint().toString()));
         }

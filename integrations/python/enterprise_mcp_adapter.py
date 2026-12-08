@@ -21,6 +21,7 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{1,63}")
 _FIXED_PATH = re.compile(r"/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?")
 _ASSET_PATH = re.compile(r"/(?:[a-zA-Z0-9_-]+/)*\{asset}(?:/[a-zA-Z0-9_-]+)*")
 _ENV = re.compile(r"EMP_UPSTREAM_[A-Z0-9_]{1,64}")
+_EMPLOYEE_ENV = re.compile(r"EMP_UPSTREAM_DELEGATED_[A-Z0-9_]{1,100}")
 _TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{1,4096}")
 _OPERATION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
@@ -34,6 +35,7 @@ class Caller:
     tenant: str
     subject: str
     asset: str
+    execution_account: str | None = None
 
 
 ReadHandler = Callable[[Caller, Mapping[str, str]], dict[str, Any] | None]
@@ -96,15 +98,17 @@ class _Assertion:
         claims = self.claims
         signed = hmac.digest(key, ("upstream:" + self.payload).encode("ascii"), "sha256")
         tenant, subject = claims.get("tenant"), claims.get("subject")
+        account = claims.get("executionAccount")
         issued, expires = claims.get("issuedAt"), claims.get("expiresAt")
         now = int(time.time())
         if (hmac.compare_digest(signed, self.mac) and claims.get("audience") == audience
                 and claims.get("asset") == asset and claims.get("operationId") == operation_id
                 and claims.get("bodySha256") == body_sha256
                 and _matches(_SLUG, tenant) and _matches(_SLUG, subject)
+                and (account is None or _matches(ASSET, account))
                 and type(issued) is int and type(expires) is int
                 and expires - issued == 15 and issued <= now + 2 and now <= expires):
-            return Caller(tenant, subject, asset)
+            return Caller(tenant, subject, asset, account)
         return None
 
 
@@ -137,6 +141,7 @@ class _Operation:
     body_fields: frozenset[str] | None
     signing_key: bytes = field(repr=False)
     bearer: str | None = field(repr=False)
+    employee_bearers: Mapping[str, str] = field(repr=False)
 
     @classmethod
     def load(cls, definition, handler, secrets, *, write):
@@ -164,13 +169,26 @@ class _Operation:
         if not _matches(_KEY, encoded_key):
             raise ValueError(f"Operation {key} needs a base64url-encoded 32-byte assertion key.")
         bearer = None
+        employee_bearers = {}
+        if "employeeCredentialEnvs" in definition:
+            accounts = definition["employeeCredentialEnvs"]
+            if (definition.get("credentialEnv") is not None or not isinstance(accounts, dict) or not accounts
+                    or not all(_matches(ASSET, account) and _matches(_EMPLOYEE_ENV, ref) for account, ref in accounts.items())):
+                raise ValueError(f"Operation {key} needs a separate employee account credential map.")
+            for account, ref in accounts.items():
+                token = secrets.get(ref)
+                if not _matches(_TOKEN, token):
+                    raise ValueError(f"Operation {key} needs a credential for every configured employee account.")
+                employee_bearers[account] = token
+            if len(set(employee_bearers.values())) != len(employee_bearers):
+                raise ValueError(f"Operation {key} requires a distinct credential for each employee account.")
         if definition.get("credentialEnv") is not None:
             bearer = _secret(definition["credentialEnv"], secrets)
             if not _matches(_TOKEN, bearer):
                 raise ValueError(f"Operation {key} needs its configured service credential.")
         pattern = re.escape(path).replace(re.escape("{asset}"), f"(?P<asset>{ASSET.pattern})")
         return cls(key, frozenset(tenants), re.compile(pattern), asset_query, frozenset(query), handler,
-                   frozenset(body) if write else None, decode_segment(encoded_key.rstrip("=")), bearer)
+                   frozenset(body) if write else None, decode_segment(encoded_key.rstrip("=")), bearer, employee_bearers)
 
     def parameters(self, match, raw_query):
         if re.search(r"%(?![0-9a-fA-F]{2})", raw_query):
@@ -190,9 +208,17 @@ class _Operation:
         caller = signed.verify(self.signing_key, self.key, asset, operation_id, body_sha256) if signed else None
         if caller is None or caller.tenant not in self.tenants:
             return None
-        if self.bearer is not None and (
+        if self.employee_bearers:
+            bearer = self.employee_bearers.get(caller.execution_account)
+            if bearer is None:
+                return None
+        else:
+            if caller.execution_account is not None:
+                return None
+            bearer = self.bearer
+        if bearer is not None and (
             not isinstance(authorization, str) or authorization[:7].lower() != "bearer "
-            or not _matches(_TOKEN, authorization[7:]) or not hmac.compare_digest(self.bearer, authorization[7:])
+            or not _matches(_TOKEN, authorization[7:]) or not hmac.compare_digest(bearer, authorization[7:])
         ):
             return None
         return caller

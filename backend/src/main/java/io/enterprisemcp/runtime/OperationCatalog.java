@@ -50,13 +50,14 @@ public class OperationCatalog {
     public record Operation(Definition definition, URI origin, InetAddress address, String fingerprint,
                             byte[] assertionKey, String serviceCredential, Ref connection) {
         String connectionKey() { return connection == null ? null : connection.key(); }
+        boolean delegated() { return connection != null && connection.delegated(); }
     }
 
     public record OperationView(String key, String title, Set<String> queryArguments, Set<String> outputFields,
                                 boolean approvalRequired, Set<String> bodyArguments,
                                 @JsonInclude(JsonInclude.Include.NON_NULL) Ref connection) {}
 
-    record ConnectionView(Ref ref, String systemName) {}
+    record ConnectionView(Ref ref, String systemName, String binding) {}
 
     private final Map<String, Operation> operations;
     private final Map<String, ConnectionView> connections;
@@ -80,7 +81,7 @@ public class OperationCatalog {
                 var definitions = ConnectionDefinitions.read(mapper, mapper.readTree(input));
                 definitions.connections().forEach((key, connection) -> {
                     var system = definitions.systems().get(connection.tenant() + "/" + connection.system());
-                    declared.put(key, new ConnectionView(connection.ref(), system.name()));
+                    declared.put(key, new ConnectionView(connection.ref(), system.name(), json.hash(connection)));
                     owners.put(key, connection.tenant());
                 });
                 for (JsonNode node : definitions.operations()) {
@@ -134,6 +135,11 @@ public class OperationCatalog {
     String connectionKey(String tenant, String operationKey) {
         Operation operation = operationKey == null ? null : operations.get(operationKey);
         return operation == null || !operation.definition().tenants().contains(tenant) ? null : operation.connectionKey();
+    }
+
+    boolean delegated(String tenant, String connectionKey) {
+        return connectionKey != null && tenant.equals(connectionTenants.get(connectionKey))
+                && connections.get(connectionKey).ref().delegated();
     }
 
     public Operation find(String tenant, String key) {
@@ -262,7 +268,8 @@ public class OperationCatalog {
     }
 
     static void checkRef(String ref) {
-        Checks.demand(ref != null && ENV.matcher(ref).matches(), "Invalid operation secret reference.");
+        Checks.demand(ref != null && ENV.matcher(ref).matches() && !ref.startsWith("EMP_UPSTREAM_DELEGATED_"),
+                "Invalid operation secret reference.");
     }
 
     private static String readRef(Function<String, String> secrets, String ref) {

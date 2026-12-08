@@ -1,0 +1,52 @@
+{
+  "systems": [
+    {
+      "key": "erp",
+      "tenant": "acme",
+      "name": "企业 ERP"
+    }
+  ],
+  "connections": [
+    {
+      "key": "erp-employee-test",
+      "tenant": "acme",
+      "system": "erp",
+      "environment": "TEST",
+      "origin": "https://erp-test.example.internal",
+      "pinnedIpv4": "10.42.0.20",
+      "allowPrivate": true,
+      "assertionKeyEnv": "EMP_UPSTREAM_ERP_EMPLOYEE_ASSERTION",
+      "accountMode": "EMPLOYEE_DELEGATION",
+      "employeeCredentialPrefix": "EMP_UPSTREAM_DELEGATED_ERP_TEST_"
+    }
+  ],
+  "operations": [
+    {
+      "key": "erp_employee_purchase_requisition_create",
+      "title": "测试 ERP 员工请购",
+      "path": "/procurement/cost-centers/{asset}/requisitions",
+      "query": {},
+      "output": {
+        "asset_id": "/costCenter",
+        "requisition_id": "/requisitionId",
+        "status": "/status"
+      },
+      "timeoutMs": 5000,
+      "fixture": {
+        "costCenter": "CC-OPS",
+        "requisitionId": "PR-example",
+        "status": "created"
+      },
+      "mode": "APPROVED_WRITE",
+      "body": {
+        "itemCode": "item_code",
+        "quantity": "quantity",
+        "amountMinor": "amount_minor",
+        "currency": "currency",
+        "reason": "reason",
+        "requestedBy": "requested_by"
+      },
+      "connection": "erp-employee-test"
+    }
+  ]
+}

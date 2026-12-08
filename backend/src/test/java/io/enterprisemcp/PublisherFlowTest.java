@@ -19,7 +19,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Base64;
@@ -67,11 +69,31 @@ class PublisherFlowTest {
         registry.add("EMP_MODERN_ENABLED", () -> true);
         registry.add("EMP_ENABLE_WRITES", () -> true);
         registry.add("EMP_WRITE_DATA_KEY", () -> IDP.writeDataKey);
-        registry.add("EMP_CONNECTORS_FILE", () -> Path.of("..", "docs", "examples", "erp-environments.connectors.json").toString());
+        registry.add("EMP_CONNECTORS_FILE", PublisherFlowTest::connectionFixture);
         registry.add("EMP_UPSTREAM_ERP_TEST_ASSERTION", () -> fixtureSigningKey((byte) 1));
         registry.add("EMP_UPSTREAM_ERP_PRODUCTION_ASSERTION", () -> fixtureSigningKey((byte) 2));
         registry.add("EMP_UPSTREAM_ERP_TEST_CREDENTIAL", () -> "fixture-erp-test");
         registry.add("EMP_UPSTREAM_ERP_PRODUCTION_CREDENTIAL", () -> "fixture-erp-production");
+        registry.add("EMP_UPSTREAM_ERP_EMPLOYEE_ASSERTION", () -> fixtureSigningKey((byte) 3));
+        registry.add("EMP_UPSTREAM_DELEGATED_ERP_TEST_ALICE", () -> "fixture-employee-alice");
+        registry.add("EMP_UPSTREAM_DELEGATED_ERP_TEST_BOB", () -> "fixture-employee-bob");
+    }
+
+    private static String connectionFixture() {
+        try {
+            var mapper = new ObjectMapper();
+            var examples = Path.of("..", "docs", "examples");
+            var document = (ObjectNode) mapper.readTree(examples.resolve("erp-environments.connectors.json").toFile());
+            var employee = mapper.readTree(examples.resolve("erp-employee.connectors.json").toFile());
+            document.withArray("connections").add(employee.at("/connections/0"));
+            document.withArray("operations").add(employee.at("/operations/0"));
+            Path file = Files.createTempFile("emp-connections-", ".json");
+            file.toFile().deleteOnExit();
+            mapper.writeValue(file.toFile(), document);
+            return file.toString();
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String fixtureSigningKey(byte value) {
@@ -1003,7 +1025,7 @@ class PublisherFlowTest {
         String connections = "/business-connections";
         String testState = connections + "/erp-test/state";
         var registered = data(auditor, "GET", connections, null, 200);
-        assertThat(registered).hasSize(2);
+        assertThat(registered).hasSize(3);
         assertThat(registered.toString()).contains("PRODUCTION", "TEST").doesNotContain("CREDENTIAL", "example.internal");
         assertThat(data(novaReviewer, "GET", connections, null, 200)).isEmpty();
         var testConnection = registered.valueStream().filter(item -> "erp-test".equals(item.path("key").asText()))
@@ -1071,6 +1093,73 @@ class PublisherFlowTest {
         assertThat(data(auditor, "GET", "/audit?target=erp-test", null, 200).toString())
                 .contains("CONNECTION_SUSPEND", "CONNECTION_ENABLE").doesNotContain("erp-production");
         assertThat(data(auditor, "GET", "/audit?target=erp-production", null, 200).toString()).contains("MCP_CONNECTION");
+    }
+
+    @Test
+    void employeeDelegationPinsTheWorkloadAndGrantThroughApprovalAndRevocation() throws Exception {
+        String service = slug("employee-erp");
+        ObjectNode capability = (ObjectNode) mapper.readTree(Path.of("..", "docs", "examples", "procurement.capability.json").toFile());
+        capability.put("operation", "erp_employee_purchase_requisition_create");
+        String tool = capability.path("key").textValue();
+        setupDraft(author, service, "Employee approval", List.of(capability));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent alice = agent(author);
+        Agent bob = agent(author);
+        for (Agent employee : List.of(alice, bob)) {
+            grant(author, service, employee, List.of(Map.of("kind", "TOOL", "key", tool, "discover", true,
+                    "use", true, "submitWrite", true, "allowedAssets", List.of("CC-OPS", "CC-HR"))));
+        }
+        identities.bind("acme", alice.slug(), OAuthFixture.ISSUER, "employee-alice");
+        identities.bind("acme", alice.slug(), OAuthFixture.ISSUER, "employee-alternate");
+        identities.bind("acme", bob.slug(), OAuthFixture.ISSUER, "employee-bob");
+        String root = "/business-connections/erp-employee-test/employee-accounts/";
+        String expiry = Instant.now().plusSeconds(3600).toString();
+        var form = Map.of("issuer", OAuthFixture.ISSUER, "clientId", "employee-alice", "account", "ERP_ALICE",
+                "credentialRef", "EMP_UPSTREAM_DELEGATED_ERP_TEST_ALICE", "assets", List.of("CC-OPS"), "expiresAt", expiry);
+        data(author, "PUT", root + alice.slug(), form, 403);
+        data(novaReviewer, "PUT", root + alice.slug(), form, 404);
+        JsonNode binding = data(reviewer, "PUT", root + alice.slug(), form, 200);
+        assertThat(binding.toString()).doesNotContain("fixture-employee-alice", "credentialRef");
+        var bobForm = new java.util.HashMap<String, Object>(form);
+        bobForm.put("clientId", "employee-bob");
+        data(reviewer, "PUT", root + bob.slug(), bobForm, 409);
+        bobForm.put("account", "ERP_BOB");
+        bobForm.put("credentialRef", "EMP_UPSTREAM_DELEGATED_ERP_TEST_BOB");
+        data(reviewer, "PUT", root + bob.slug(), bobForm, 200);
+
+        String aliceToken = employeeAccess("employee-alice", service, "legacy");
+        String bobToken = employeeAccess("employee-bob", service, "legacy");
+        assertThat(rpcResult(port, "acme", service, alice.secret(), "tools/list", Map.of()).path("tools")).isEmpty();
+        assertThat(rpcResult(port, "acme", service, aliceToken, "tools/list", Map.of()).path("tools")).hasSize(1);
+        Map<String, Object> args = mapper.convertValue(capability.path("sampleArguments"),
+                new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        String key = args.get("request_key").toString();
+        String alternate = employeeAccess("employee-alternate", service, "legacy");
+        assertThat(call(port, "acme", service, alternate, tool, args).toString()).contains("EMPLOYEE_DELEGATION_REQUIRED");
+        args.put("asset_id", "CC-HR");
+        assertThat(call(port, "acme", service, aliceToken, tool, args).toString()).contains("EMPLOYEE_DELEGATION_REQUIRED");
+        args.put("asset_id", "CC-OPS");
+        assertThat(call(port, "acme", service, aliceToken, tool, args).toString()).contains("WRITE_APPROVAL_REQUIRED");
+        var pending = writeRows(service).at("/items/0");
+        assertThat(pending.path("executionAccount").textValue()).isEqualTo("ERP_ALICE");
+        data(reviewer, "POST", MANAGE + service + "/write-requests/" + pending.path("id").asText() + "/decision",
+                reviewWrite(pending), 200);
+        String grantId = binding.path("id").textValue();
+        request(port, reviewer, "DELETE", API + root + alice.slug() + "?expectedId=" + grantId, null, 204);
+        Agent aliceModern = new Agent(alice.slug(), alice.keyId(), employeeAccess("employee-alice", service, "modern"));
+        Agent alternateModern = new Agent(alice.slug(), alice.keyId(), employeeAccess("employee-alternate", service, "modern"));
+        assertThat(writeStatus(service, aliceModern, key).path("state").textValue()).isEqualTo("STALE");
+        assertThat(writeStatusReply(service, alternateModern, key).path("error").isObject()).isTrue();
+        var restored = data(reviewer, "PUT", root + alice.slug(), form, 200);
+        assertThat(restored.path("id").textValue()).isNotEqualTo(grantId);
+        assertThat(call(port, "acme", service, aliceToken, tool, args).toString()).contains("WRITE_REQUEST_STALE");
+        assertThat(call(port, "acme", service, bobToken, tool, args).toString()).contains("WRITE_APPROVAL_REQUIRED");
+        assertThat(writeRows(service).at("/items/0/executionAccount").textValue()).isEqualTo("ERP_BOB");
+    }
+
+    private String employeeAccess(String client, String service, String protocol) throws Exception {
+        return IDP.accessForClient(OAuthFixture.ISSUER, client, OAuthFixture.ORIGIN + "/mcp/acme/" + service + "/" + protocol,
+                "mcp:access", null, "at+jwt", 120, client);
     }
 
     @Test

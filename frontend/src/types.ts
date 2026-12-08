@@ -150,6 +150,7 @@ export interface BusinessConnection extends BusinessConnectionRef {
   systemName: string
   enabled: boolean
   epoch: number
+  accountMode: 'EMPLOYEE_DELEGATION' | 'SERVICE_ACCOUNT'
 }
 
 export interface Scope {
@@ -214,6 +215,7 @@ export interface WriteRequest {
   operation: string
   connectionKey: string | null
   connectionEpoch: number
+  executionAccount: string | null
   releaseId: string
   activationEpoch: number
   policyEpoch: number

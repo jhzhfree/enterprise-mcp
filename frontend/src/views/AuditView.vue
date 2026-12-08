@@ -31,6 +31,7 @@ const labels: Record<string, string> = {
   KEY_ISSUE: '签发凭证', KEY_REVOKE: '撤销凭证', GRANT_REPLACE: '更新授权',
   MCP_CONNECT: 'MCP 连接', MCP_LIST: 'MCP 发现', MCP_CALL: '工具调用', MCP_READ: '资源读取', MCP_PROMPT: '提示词渲染',
   MCP_CONNECTION: '业务连接调用', CONNECTION_ENABLE: '恢复业务连接', CONNECTION_SUSPEND: '停用业务连接',
+  MCP_EXECUTION_ACCOUNT: '业务执行账号', EMPLOYEE_ACCOUNT_GRANT: '授予员工委托', EMPLOYEE_ACCOUNT_REVOKE: '撤销员工委托',
   AUDIT_EXPORT: '导出审计',
 }
 

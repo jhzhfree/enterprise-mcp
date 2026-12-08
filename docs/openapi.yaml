@@ -499,6 +499,56 @@ paths:
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
+  /business-connections/{key}/employee-accounts/{subject}:
+    parameters:
+    - name: key
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: subject
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      summary: 查看员工在连接上的当前委托
+      responses:
+        '200':
+          $ref: '#/components/responses/EmployeeExecutionGrant'
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      summary: 审核人员设置或续期员工委托
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmployeeExecutionChange'
+      responses:
+        '200':
+          $ref: '#/components/responses/EmployeeExecutionGrant'
+        '409':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      summary: 审核人员撤销员工委托
+      parameters:
+      - name: expectedId
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: 已撤销该版本的委托。
+        '409':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /operations/impact:
     post:
       summary: 检查候选连接器目录对活动发布的影响
@@ -1829,6 +1879,19 @@ components:
       in: header
       name: DPoP
   responses:
+    EmployeeExecutionGrant:
+      description: 员工委托及审核时使用的授权版本。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data, requestId]
+            properties:
+              data:
+                $ref: '#/components/schemas/EmployeeExecutionGrant'
+              requestId:
+                type: string
+                format: uuid
     Problem:
       description: 安全错误响应
       content:
@@ -2067,11 +2130,16 @@ components:
         environment:
           type: string
           enum: [TEST, PRODUCTION]
+        accountMode:
+          type: string
+          enum: [EMPLOYEE_DELEGATION, SERVICE_ACCOUNT]
+        employeeCredentialPrefix:
+          type: string
     BusinessConnection:
       allOf:
       - $ref: '#/components/schemas/BusinessConnectionRef'
       - type: object
-        required: [systemName, enabled, epoch]
+        required: [systemName, enabled, epoch, accountMode]
         properties:
           systemName:
             type: string
@@ -2081,6 +2149,54 @@ components:
             type: integer
             format: int64
             minimum: 0
+    EmployeeExecutionGrant:
+      type: object
+      required: [id, issuer, clientId, account, assets, expiresAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        issuer:
+          type: string
+          format: uri
+        clientId:
+          type: string
+        account:
+          type: string
+        assets:
+          type: array
+          items:
+            type: string
+        expiresAt:
+          type: string
+          format: date-time
+    EmployeeExecutionChange:
+      type: object
+      additionalProperties: false
+      required: [issuer, clientId, account, credentialRef, assets, expiresAt]
+      properties:
+        expectedId:
+          type: [string, 'null']
+          format: uuid
+        issuer:
+          type: string
+          format: uri
+        clientId:
+          type: string
+        account:
+          type: string
+        credentialRef:
+          type: string
+          description: 连接专用秘密命名空间内的引用。
+        assets:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
+        expiresAt:
+          type: string
+          format: date-time
     ConnectorCatalogReport:
       type: object
       required: [ok, writesEnabled, operations, issues]
@@ -3142,6 +3258,8 @@ components:
           type: integer
           format: int64
           minimum: 0
+        executionAccount:
+          type: [string, 'null']
         releaseId:
           type: string
           format: uuid

@@ -1,5 +1,6 @@
 package io.enterprisemcp.runtime;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -17,12 +18,18 @@ import java.util.Set;
 /** Resolves the deployment catalog before either runtime or offline validation uses it. */
 final class ConnectionDefinitions {
     enum Stage { TEST, PRODUCTION }
+    enum AccountMode { EMPLOYEE_DELEGATION }
 
-    record Ref(String key, String system, Stage environment) {}
+    record Ref(String key, String system, Stage environment,
+               @JsonInclude(JsonInclude.Include.NON_NULL) AccountMode accountMode,
+               @JsonInclude(JsonInclude.Include.NON_NULL) String employeeCredentialPrefix) {
+        boolean delegated() { return accountMode == AccountMode.EMPLOYEE_DELEGATION; }
+    }
     record SystemEntry(String key, String tenant, String name) {}
     record Connection(String key, String tenant, String system, Stage environment, String origin,
-                      String pinnedIpv4, boolean allowPrivate, String assertionKeyEnv, String credentialEnv) {
-        Ref ref() { return new Ref(key, system, environment); }
+                      String pinnedIpv4, boolean allowPrivate, String assertionKeyEnv, String credentialEnv,
+                      AccountMode accountMode, String employeeCredentialPrefix) {
+        Ref ref() { return new Ref(key, system, environment, accountMode, employeeCredentialPrefix); }
     }
     record Document(List<SystemEntry> systems, List<Connection> connections, JsonNode operations) {}
     record Catalog(JsonNode operations, Map<String, SystemEntry> systems, Map<String, Connection> connections,
@@ -84,6 +91,7 @@ final class ConnectionDefinitions {
         }
         Map<String, Connection> connections = new HashMap<>();
         Set<String> credentialRefs = new HashSet<>();
+        Set<String> employeePrefixes = new HashSet<>();
         for (Connection connection : document.connections()) {
             Checks.demand(connection != null && Checks.slug(connection.tenant()) && Checks.slug(connection.key())
                             && Checks.slug(connection.system()) && connection.environment() != null
@@ -92,6 +100,17 @@ final class ConnectionDefinitions {
             var origin = OperationCatalog.checkedOrigin(connection.origin());
             OperationCatalog.checkedAddress(origin.getHost(), connection.pinnedIpv4(), connection.allowPrivate());
             uniqueRef(credentialRefs, connection.assertionKeyEnv());
+            Checks.demand(!connection.ref().delegated() || connection.credentialEnv() == null,
+                    "An employee-delegated connection cannot register a fixed credential.");
+            String prefix = connection.employeeCredentialPrefix();
+            if (connection.ref().delegated()) {
+                Checks.demand(prefix != null && prefix.matches("EMP_UPSTREAM_DELEGATED_[A-Z0-9_]{1,48}_")
+                                && employeePrefixes.stream().noneMatch(other -> other.startsWith(prefix) || prefix.startsWith(other)),
+                        "An employee-delegated connection needs a dedicated credential namespace.");
+                employeePrefixes.add(prefix);
+            } else {
+                Checks.demand(prefix == null, "Employee credential namespaces require employee delegation.");
+            }
             if (connection.credentialEnv() != null) {
                 uniqueRef(credentialRefs, connection.credentialEnv());
             }

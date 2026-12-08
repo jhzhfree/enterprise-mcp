@@ -17,12 +17,14 @@ final class IdentityAssertion {
 
     record Claims(String tenant, String subject, String audience, String asset, long issuedAt, long expiresAt,
                   @JsonInclude(JsonInclude.Include.NON_NULL) String operationId,
-                  @JsonInclude(JsonInclude.Include.NON_NULL) String bodySha256) {}
+                  @JsonInclude(JsonInclude.Include.NON_NULL) String bodySha256,
+                  @JsonInclude(JsonInclude.Include.NON_NULL) String executionAccount) {}
 
-    static String sign(JsonSupport json, byte[] key, Actor actor, String operation, String asset, String operationId, String bodySha256) {
+    static String sign(JsonSupport json, byte[] key, Actor actor, String operation, String asset, String operationId,
+                       String bodySha256, String executionAccount) {
         long now = Instant.now().getEpochSecond();
         String payload = Credentials.base64(json.write(
-                new Claims(actor.tenant(), actor.subject(), operation, asset, now, now + 15, operationId, bodySha256))
+                new Claims(actor.tenant(), actor.subject(), operation, asset, now, now + 15, operationId, bodySha256, executionAccount))
                 .getBytes(StandardCharsets.UTF_8));
         return payload + "." + Credentials.base64(Credentials.hmac(key, "upstream:" + payload));
     }

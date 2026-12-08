@@ -42,7 +42,8 @@ class ApprovedWrites {
 
         JsonNode result;
         try {
-            result = rest.executeApproved(operation, view.actor(), reservation.approvedArguments(), tool.outputSchema(), request.id());
+            result = rest.executeApproved(operation, view.actor(), reservation.approvedArguments(), tool.outputSchema(), request.id(),
+                    reservation.execution());
         } catch (Problem failure) {
             ledger.complete(view, request, null);
             throw unknown(request);

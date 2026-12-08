@@ -75,10 +75,11 @@ onMounted(load)
     <section v-if="connections.length" class="panel" aria-labelledby="business-connections-heading">
       <div class="panel-heading"><h2 id="business-connections-heading">业务系统连接</h2></div>
       <div class="scroll-table"><table>
-        <thead><tr><th>系统</th><th>连接</th><th>环境</th><th>状态</th><th v-if="canManage">操作</th></tr></thead>
+        <thead><tr><th>系统</th><th>连接</th><th>环境</th><th>账号方式</th><th>状态</th><th v-if="canManage">操作</th></tr></thead>
         <tbody><tr v-for="connection in connections" :key="connection.key">
           <td>{{ connection.systemName }}</td><td><code>{{ connection.key }}</code></td>
           <td>{{ stageNames[connection.environment] }}</td>
+          <td>{{ connection.accountMode === 'EMPLOYEE_DELEGATION' ? '员工委托' : '固定账号' }}</td>
           <td><span class="pill" :data-state="connection.enabled ? 'ACTIVE' : 'SUSPENDED'">{{ connection.enabled ? '已启用' : '已停用' }}</span></td>
           <td v-if="canManage"><button type="button" class="secondary" @click="openState(connection)">{{ connection.enabled ? '停用' : '恢复' }}</button></td>
         </tr></tbody>

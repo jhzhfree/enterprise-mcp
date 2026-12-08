@@ -30,7 +30,13 @@ public final class Models {
         }
     }
 
-    public record RequestContext(Actor actor, String requestId) {}
+    public record WorkloadPrincipal(String issuer, String clientId) {}
+
+    public record RequestContext(Actor actor, String requestId, WorkloadPrincipal workload) {
+        public RequestContext(Actor actor, String requestId) {
+            this(actor, requestId, null);
+        }
+    }
     public record Subject(String slug, String name, Role role, boolean enabled) {}
     public record KeyInfo(String id, String subject, Instant expiresAt, Instant revokedAt) {}
     public record IssuedKey(String id, String secret, Instant expiresAt) {}

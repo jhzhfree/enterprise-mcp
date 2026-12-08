@@ -27,7 +27,8 @@ public class WriteLedger {
 
     public record Detail(WriteRequest request, JsonNode arguments) {}
     record Status(String id, String tool, String asset, String state, Outcome reconciliation, JsonNode receipt) {}
-    record Reservation(WriteRequest request, JsonNode approvedArguments, JsonNode previousResult) {}
+    record Reservation(WriteRequest request, JsonNode approvedArguments, JsonNode previousResult,
+                       EmployeeAccounts.Execution execution) {}
     public enum Queue { REVIEW, RECONCILE }
     public record QueueItem(String service, WriteRequest request) {}
 
@@ -38,9 +39,10 @@ public class WriteLedger {
     private final Clock clock;
     private final BusinessConnections connections;
     private final OperationCatalog catalog;
+    private final EmployeeAccounts accounts;
 
     WriteLedger(WriteRequestStore requests, PublisherStore store, WritePayloads payloads, JsonSupport json, Clock clock,
-                BusinessConnections connections, OperationCatalog catalog) {
+                BusinessConnections connections, OperationCatalog catalog, EmployeeAccounts accounts) {
         this.requests = requests;
         this.store = store;
         this.payloads = payloads;
@@ -48,6 +50,7 @@ public class WriteLedger {
         this.clock = clock;
         this.connections = connections;
         this.catalog = catalog;
+        this.accounts = accounts;
     }
 
     @Transactional
@@ -67,42 +70,54 @@ public class WriteLedger {
             throw Problem.unavailable();
         }
         String hash = json.hash(arguments);
+        String asset = arguments.path("asset_id").textValue();
         var stored = requests.byKey(view.tenant(), view.slug(), view.actor().subject(), key, true);
         if (stored == null) {
-            if (requests.pendingCount(view.tenant(), view.slug(), view.actor().subject(), connectionKey, connectionState.epoch()) >= 100) {
+            var execution = operation.delegated() ? accounts.resolve(view.request(), connectionKey, asset, true) : null;
+            String grantId = execution == null ? null : execution.id();
+            if (requests.pendingCount(view.tenant(), view.slug(), view.actor().subject(), connectionKey,
+                    connectionState.epoch(), grantId) >= 100) {
                 throw new Problem(429, "WRITE_QUEUE_LIMIT", "This Agent has too many pending write requests.");
             }
             String id = payloads.operationId(view.tenant(), view.slug(), view.actor().subject(), key);
             requests.insert(view.tenant(), view.slug(), view.actor().subject(), id, tool.key(), tool.operation(), key,
                     view.releaseId(), view.pointer().activationEpoch(), view.pointer().policyEpoch(), hash,
                     payloads.seal(view.tenant(), view.slug(), id, ARGUMENTS, arguments), clock.instant().plusSeconds(900),
-                    connectionKey, connectionState.epoch());
+                    connectionKey, connectionState.epoch(), grantId,
+                    execution == null ? null : json.hash(view.request().workload()), execution == null ? null : execution.account());
             WriteRequest created = requests.get(view.tenant(), view.slug(), id, false).request();
             audit(view.request(), view.slug(), created, "WRITE_REQUEST", "PENDING");
-            return new Reservation(created, null, null);
+            return new Reservation(created, null, null, null);
         }
         WriteRequest request = stored.request().at(clock.instant());
+        requireEmployeeOwner(view, request);
         if (!request.payloadHash().equals(hash) || !request.tool().equals(tool.key()) || !request.operation().equals(tool.operation())) {
             throw new Problem(409, "WRITE_KEY_CONFLICT", "The request key belongs to a different write request.");
         }
         requireCurrent(request, view.pointer());
         if (!Objects.equals(request.connectionKey(), connectionKey)
                 || ((request.state() == State.PENDING || request.state() == State.APPROVED)
-                        && !sameConnectionEpoch(request, connectionState))) {
+                        && (!sameConnectionEpoch(request, connectionState)
+                                || !accounts.matches(view.request(), request, asset, true)))) {
             throw stale();
         }
         if (request.state() == State.APPROVED) {
+            var execution = operation.delegated() ? accounts.resolve(view.request(), connectionKey, asset, true) : null;
             JsonNode approved = payloads.open(view.tenant(), view.slug(), request.id(), ARGUMENTS, stored.arguments());
             if (!hash.equals(json.hash(approved))) {
                 throw new Problem(503, "WRITE_DATA_UNAVAILABLE", "The approved parameters did not match the request.");
             }
             requests.begin(view.tenant(), view.slug(), request.id());
             audit(view.request(), view.slug(), request, "WRITE_EXECUTE", "STARTED");
-            return new Reservation(request, approved, null);
+            if (execution != null) {
+                store.audit(view.request(), view.slug(), request.releaseId(), "MCP_EXECUTION_ACCOUNT",
+                        request.connectionKey() + "/" + execution.account(), "STARTED", 0);
+            }
+            return new Reservation(request, approved, null, execution);
         }
         JsonNode previous = request.state() == State.SUCCEEDED
                 ? payloads.open(view.tenant(), view.slug(), request.id(), RESULT, stored.result()) : null;
-        return new Reservation(request, null, previous);
+        return new Reservation(request, null, previous, null);
     }
 
     String status(View view, String key, BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
@@ -115,6 +130,7 @@ public class WriteLedger {
         }
         payloads.requireEnabled();
         WriteRequest request = stored.request().at(clock.instant());
+        requireEmployeeOwner(view, request);
         JsonNode arguments = payloads.open(view.tenant(), view.slug(), request.id(), ARGUMENTS, stored.arguments());
         String asset = arguments.path("asset_id").textValue();
         JsonNode schema = Checks.asset(asset) ? receiptSchema.apply(request, asset) : null;
@@ -127,7 +143,8 @@ public class WriteLedger {
         String state = request.state().name();
         if ((request.state() == State.PENDING || request.state() == State.APPROVED)
                 && (!matches(request, view.pointer())
-                        || !sameConnectionEpoch(request, connections.state(view.tenant(), request.connectionKey(), false)))) {
+                        || !sameConnectionEpoch(request, connections.state(view.tenant(), request.connectionKey(), false))
+                        || !accounts.matches(view.request(), request, asset, false))) {
             state = "STALE";
         }
         JsonNode receipt = request.state() == State.SUCCEEDED
@@ -191,7 +208,8 @@ public class WriteLedger {
             if (request.connectionKey() != null) {
                 var manifest = store.frozen(tenant, service, request.releaseId()).manifest();
                 if (!catalog.matches(tenant, request.operation(), manifest.operationFingerprints().get(request.operation()))
-                        || !sameConnectionEpoch(request, connections.state(tenant, request.connectionKey(), true))) {
+                        || !sameConnectionEpoch(request, connections.state(tenant, request.connectionKey(), true))
+                        || !accounts.reviewable(tenant, request, true)) {
                     throw stale();
                 }
             }
@@ -229,6 +247,13 @@ public class WriteLedger {
         return state.enabled() && request.connectionEpoch() == state.epoch();
     }
 
+    private void requireEmployeeOwner(View view, WriteRequest request) {
+        if (request.employeePrincipal() != null && (view.request().workload() == null
+                || !request.employeePrincipal().equals(json.hash(view.request().workload())))) {
+            throw Problem.unavailable();
+        }
+    }
+
     private void audit(RequestContext actor, String service, WriteRequest request, String action, String result) {
         store.audit(actor, service, request.releaseId(), action, request.id(), result, 0);
     }
@@ -251,6 +276,6 @@ public class WriteLedger {
     }
 
     private static Problem stale() {
-        return new Problem(409, "WRITE_REQUEST_STALE", "The service release, authorization or connection changed.");
+        return new Problem(409, "WRITE_REQUEST_STALE", "The service release, authorization, connection or employee delegation changed.");
     }
 }

@@ -1,12 +1,14 @@
 package io.enterprisemcp.runtime;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.time.Instant;
 
 public record WriteRequest(String cursor, String id, String subject, String tool, String operation, String releaseId,
                            long activationEpoch, long policyEpoch, String payloadHash, State state, String reviewer,
                            String reviewNote, String reconciledBy, Outcome reconciliation, String reconciliationNote,
                            Instant createdAt, Instant expiresAt, Instant updatedAt, Instant startedAt,
-                           String connectionKey, long connectionEpoch) {
+                           String connectionKey, long connectionEpoch, @JsonIgnore String employeeGrantId,
+                           @JsonIgnore String employeePrincipal, String executionAccount) {
     public enum State { PENDING, APPROVED, REJECTED, EXECUTING, SUCCEEDED, UNKNOWN, RECONCILED, EXPIRED }
     public enum Outcome { APPLIED, NOT_APPLIED }
 
@@ -27,6 +29,7 @@ public record WriteRequest(String cursor, String id, String subject, String tool
     WriteRequest at(Instant now) {
         return new WriteRequest(cursor, id, subject, tool, operation, releaseId, activationEpoch, policyEpoch, payloadHash,
                 effectiveState(now), reviewer, reviewNote, reconciledBy, reconciliation, reconciliationNote,
-                createdAt, expiresAt, updatedAt, startedAt, connectionKey, connectionEpoch);
+                createdAt, expiresAt, updatedAt, startedAt, connectionKey, connectionEpoch,
+                employeeGrantId, employeePrincipal, executionAccount);
     }
 }

@@ -167,3 +167,20 @@ class BusinessAdapterTest(unittest.TestCase):
             statuses = []
             self.adapter(environ, lambda status, _: statuses.append(status))
             self.assertTrue(statuses[0].startswith(expected))
+
+    def test_employee_account_must_match_its_signed_reference_and_bearer(self):
+        erp = self.catalog[0]
+        del erp["credentialEnv"]
+        erp["employeeCredentialEnvs"] = {
+            "ERP_ALICE": "EMP_UPSTREAM_DELEGATED_ERP_TEST_ALICE",
+            "ERP_BOB": "EMP_UPSTREAM_DELEGATED_ERP_TEST_BOB",
+        }
+        self.settings.update({
+            "EMP_UPSTREAM_DELEGATED_ERP_TEST_ALICE": "fixture-key-alice",
+            "EMP_UPSTREAM_DELEGATED_ERP_TEST_BOB": "fixture-key-bob",
+        })
+        self.adapter = self.build_adapter()
+        alice = self.assertion(ERP, "CC-OPS", ERP_BODY, executionAccount="ERP_ALICE")
+        self.assertEqual(self.post(ERP_PATH, ERP, "CC-OPS", ERP_BODY, assertion=alice, credential="fixture-key-bob")[0], 404)
+        self.assertEqual(self.post(ERP_PATH, ERP, "CC-OPS", ERP_BODY, credential="fixture-key-alice")[0], 404)
+        self.assertEqual(self.post(ERP_PATH, ERP, "CC-OPS", ERP_BODY, assertion=alice, credential="fixture-key-alice")[0], 200)

@@ -17,7 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class BusinessConnections {
     private static final State INITIAL = new State(true, 0);
 
-    public record View(String key, String system, String systemName, String environment, boolean enabled, long epoch) {}
+    public record View(String key, String system, String systemName, String environment, boolean enabled, long epoch,
+                       String accountMode) {}
     record State(boolean enabled, long epoch) {}
 
     private final OperationCatalog catalog;
@@ -81,6 +82,7 @@ public class BusinessConnections {
 
     private static View view(ConnectionView connection, State state) {
         var ref = connection.ref();
-        return new View(ref.key(), ref.system(), connection.systemName(), ref.environment().name(), state.enabled(), state.epoch());
+        return new View(ref.key(), ref.system(), connection.systemName(), ref.environment().name(), state.enabled(), state.epoch(),
+                ref.delegated() ? "EMPLOYEE_DELEGATION" : "SERVICE_ACCOUNT");
     }
 }

@@ -63,6 +63,27 @@ docker compose --env-file publisher.env -f deploy/compose.yaml run --rm --no-dep
 
 审计按连接标识筛选 `CONNECTION_SUSPEND`、`CONNECTION_ENABLE` 和 `MCP_CONNECTION`。调用事件可通过请求 ID 与服务、工具及审批事件关联。预检仅校验本地配置和秘密绑定，账套、服务账号、真实连通性及幂等执行需要在授权环境验收。
 
+### 预配员工账号委托
+
+给目标连接设置 `accountMode` 为 `EMPLOYEE_DELEGATION`，分配独立的 `employeeCredentialPrefix`，并让工具操作引用该连接。固定账号继续使用其原有连接。员工模式使用按人登记的工作负载 JWT、服务和资产授权，以及该连接的当前个人委托。部署人员将企业业务系统发放的个人凭据置于连接专用秘密命名空间。示例在测试连接中使用 `EMP_UPSTREAM_DELEGATED_ERP_TEST_` 前缀。[员工采购连接示例](examples/erp-employee.connectors.json)
+
+为每位员工的已登记 Octop 客户端绑定一个 Agent 主体，并按业务用途授予工具和资产。审核人员对同一连接和主体使用 `PUT /api/admin/v1/business-connections/{key}/employee-accounts/{subject}` 建立委托。以下请求体以预先存在的测试账号为例。
+
+```json
+{
+  "issuer": "https://octop.example.com/identity",
+  "clientId": "octop-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "account": "ERP_ALICE",
+  "credentialRef": "EMP_UPSTREAM_DELEGATED_ERP_TEST_ALICE",
+  "assets": ["CC-OPS"],
+  "expiresAt": "2027-06-30T00:00:00Z"
+}
+```
+
+`GET` 读取当前委托及其 `id`。续期、改范围或更换账号时，`PUT` 同时传入现有 `id` 作为 `expectedId`。使用 `DELETE` 并传入 `?expectedId=<id>` 可撤权。每次更新及重授都会生成新授权版本，原已提交且尚未执行的审批失效。审核详情显示此次执行账号，审计通过请求 ID 关联 `MCP_EXECUTION_ACCOUNT` 与审批事件。撤权前已认领且外部结果不确定的申请继续按原账号对账。[管理 API 契约](openapi.yaml)
+
+使用 Python 适配器时，在该环境的操作数组为操作配置 `employeeCredentialEnvs`，例如 `{"ERP_ALICE":"EMP_UPSTREAM_DELEGATED_ERP_TEST_ALICE"}`。适配器核对签名中的 `executionAccount` 和对应的 Bearer，再把账号交给业务处理器。直接接入 ERP HTTPS API 时，部署方验收 ERP 自身如何核对个人令牌、资产及写入范围。当前委托由审核人员预配，员工自助授权和自动续期属于后续接入工作。
+
 ## 企业身份提供方
 
 `EMP_OAUTH_CONFIG_FILE` 指向仅由部署者维护的 JSON 目录。每个发行方绑定一个租户；令牌必须来自允许的 `clientIds`。
@@ -99,6 +120,7 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 - V1.3.0 的 Flyway V6 为跨服务审批队列创建租户、状态和序号索引。升级前可以用 `EMP_UPGRADE_REF=v1.2.0 ./scripts/verify-release` 演练上一正式版的升级和恢复。
 - Flyway V7 可为测试报告记录来源版本。它保留原有的草稿报告和发布证据。可用 `EMP_UPGRADE_REF=v1.3.0 ./scripts/verify-release` 演练从 V6 迁移、备份恢复及连接器变更后的复验。
 - Flyway V8 增加连接启停状态，并为新申请记录连接标识和启停版本。原有申请沿用旧绑定。所有网关实例升级完成后启用多环境目录和启停操作。
+- Flyway V9 新增员工委托目录和审批账号记录。所有网关实例升级完成后再发布员工委托工具，并按测试账套验证个人凭据和撤权。
 - 对 MySQL 使用一致性备份，例如由 DBA 使用受控连接执行带 `--single-transaction --no-tablespaces --set-gtid-purged=OFF` 的逻辑导出，附带恢复策略和备份校验。恢复到专用数据库后核对权限、活动版本、审核及审计记录。
 - 灾备恢复先保持写入开关关闭。保留与数据对应的 workflow 加密密钥、Key pepper、连接器配置及可信根。结合外部系统记录复核审批、已经认领的请求及备份时点后的业务副作用，再按运营流程恢复写入。
 - 业务 HTTP 与指标端区分。监控请求成功数、数据源连接池、readiness、`emp_mcp_actions_seconds` 与下游失败码。指标标签只使用系统动作和结果码。审计与写入台账需按组织政策备份、限制访问与归档。

@@ -8,6 +8,7 @@ import io.enterprisemcp.domain.ConnectorCatalogReport;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.runtime.BusinessConnections;
+import io.enterprisemcp.runtime.EmployeeAccounts;
 import io.enterprisemcp.runtime.OpenApiDrafts;
 import io.enterprisemcp.runtime.OperationCatalog;
 import io.enterprisemcp.security.RequestGuard;
@@ -32,10 +33,12 @@ public class AdminController {
     private final ConnectionProfiles profiles;
     private final ConnectorImpacts connectorImpacts;
     private final BusinessConnections businessConnections;
+    private final EmployeeAccounts employeeAccounts;
 
     public AdminController(PublisherAdmin admin, PublisherStore store, OperationCatalog catalog, OAuthAuthorities authorities,
                            PublicEndpoints endpoints, OpenApiDrafts openApiDrafts, ConnectionProfiles profiles,
-                           ConnectorImpacts connectorImpacts, BusinessConnections businessConnections) {
+                           ConnectorImpacts connectorImpacts, BusinessConnections businessConnections,
+                           EmployeeAccounts employeeAccounts) {
         this.admin = admin;
         this.store = store;
         this.catalog = catalog;
@@ -45,6 +48,7 @@ public class AdminController {
         this.profiles = profiles;
         this.connectorImpacts = connectorImpacts;
         this.businessConnections = businessConnections;
+        this.employeeAccounts = employeeAccounts;
     }
 
     record Envelope(Object data, String requestId) {}
@@ -143,6 +147,24 @@ public class AdminController {
     @PutMapping("/business-connections/{key}/state")
     Envelope connectionState(HttpServletRequest request, @PathVariable String key, @RequestBody ConnectionState form) {
         return answer(request, businessConnections.setEnabled(context(request), key, form.enabled(), form.expectedEpoch()));
+    }
+
+    @GetMapping("/business-connections/{key}/employee-accounts/{subject}")
+    Envelope employeeAccount(HttpServletRequest request, @PathVariable String key, @PathVariable String subject) {
+        return answer(request, employeeAccounts.get(tenant(request), key, subject));
+    }
+
+    @PutMapping("/business-connections/{key}/employee-accounts/{subject}")
+    Envelope setEmployeeAccount(HttpServletRequest request, @PathVariable String key, @PathVariable String subject,
+                                @RequestBody EmployeeAccounts.Change form) {
+        return answer(request, employeeAccounts.set(context(request), key, subject, form));
+    }
+
+    @DeleteMapping("/business-connections/{key}/employee-accounts/{subject}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void revokeEmployeeAccount(HttpServletRequest request, @PathVariable String key, @PathVariable String subject,
+                               @RequestParam String expectedId) {
+        employeeAccounts.revoke(context(request), key, subject, expectedId);
     }
 
     @PostMapping(value = "/operations/impact", consumes = "application/json")
