@@ -28,6 +28,7 @@ public class RequestGuard extends OncePerRequestFilter {
     public static final String CONTEXT = RequestGuard.class.getName() + ".context";
     public static final String REQUEST_ID = "X-Request-Id";
     private static final int MAX_BODY = 256 * 1024;
+    private static final String EMPLOYEE_DELEGATION = "/employee-delegation";
     private final Credentials credentials;
     private final ObjectMapper mapper;
     private final String mcpOrigin;
@@ -78,7 +79,9 @@ public class RequestGuard extends OncePerRequestFilter {
         String requestId = UUID.randomUUID().toString();
         response.setHeader(REQUEST_ID, requestId);
         response.setHeader("Cache-Control", "no-store");
-        McpRoute route = mcp ? endpoints.mcp(path) : null;
+        boolean delegation = path.endsWith("/modern" + EMPLOYEE_DELEGATION);
+        String resourcePath = delegation ? path.substring(0, path.length() - EMPLOYEE_DELEGATION.length()) : path;
+        McpRoute route = mcp ? endpoints.mcp(resourcePath) : null;
         boolean acquired = false;
         try {
             if (mcp) {

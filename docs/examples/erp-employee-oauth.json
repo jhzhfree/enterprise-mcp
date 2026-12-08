@@ -1,0 +1,15 @@
+[
+  {
+    "tenant": "acme",
+    "connection": "erp-employee-test",
+    "origin": "https://erp-test.example.internal",
+    "authorizePath": "/oauth/authorize",
+    "tokenPath": "/oauth/token",
+    "profilePath": "/oauth/profile",
+    "revocationPath": "/oauth/revoke",
+    "redirectUri": "https://octop.example.com/tasks/enterprise-assistant",
+    "clientId": "octop-procurement",
+    "clientSecretEnv": "EMP_EMPLOYEE_OAUTH_ERP_TEST",
+    "scope": "procurement offline_access"
+  }
+]

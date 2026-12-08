@@ -82,7 +82,19 @@ docker compose --env-file publisher.env -f deploy/compose.yaml run --rm --no-dep
 
 `GET` 读取当前委托及其 `id`。续期、改范围或更换账号时，`PUT` 同时传入现有 `id` 作为 `expectedId`。使用 `DELETE` 并传入 `?expectedId=<id>` 可撤权。每次更新及重授都会生成新授权版本，原已提交且尚未执行的审批失效。审核详情显示此次执行账号，审计通过请求 ID 关联 `MCP_EXECUTION_ACCOUNT` 与审批事件。撤权前已认领且外部结果不确定的申请继续按原账号对账。[管理 API 契约](openapi.yaml)
 
-使用 Python 适配器时，在该环境的操作数组为操作配置 `employeeCredentialEnvs`，例如 `{"ERP_ALICE":"EMP_UPSTREAM_DELEGATED_ERP_TEST_ALICE"}`。适配器核对签名中的 `executionAccount` 和对应的 Bearer，再把账号交给业务处理器。直接接入 ERP HTTPS API 时，部署方验收 ERP 自身如何核对个人令牌、资产及写入范围。当前委托由审核人员预配，员工自助授权和自动续期属于后续接入工作。
+使用 Python 适配器处理预配固定令牌时，在该环境的操作数组为操作配置 `employeeCredentialEnvs`，例如 `{"ERP_ALICE":"EMP_UPSTREAM_DELEGATED_ERP_TEST_ALICE"}`。适配器核对签名中的 `executionAccount` 和对应的 Bearer，再把账号交给业务处理器。直接接入 ERP HTTPS API 时，部署方验收 ERP 自身如何核对个人令牌、资产及写入范围。
+
+### 员工自助授权与自动续期
+
+将 `EMP_EMPLOYEE_OAUTH_FILE` 指向托管目录，为需要员工本人授权的连接配置 ERP OAuth。每条记录动作固定到一个租户和连接。测试与生产使用独立客户端及秘密引用。该模式沿用实时工作负载复核。审核人员仍应先按账号及资产分配委托，并省略 `credentialRef`。启用员工授权的连接始终使用 ERP 发放的个人令牌。[ERP OAuth 配置示例](examples/erp-employee-oauth.json)
+
+ERP 接入使用 HTTPS 授权码、S256 PKCE、`client_secret_post` 换证、`refresh_token` 续期及带 `token_type_hint=refresh_token` 的撤权接口。令牌响应包含 `access_token`、`token_type`、`expires_in` 和可用于续期的 `refresh_token`，可另外返回 `refresh_token_expires_in`。账号资料接口以访问令牌鉴权，返回已经批准的稳定账号标识，例如 `{"account":"ERP_ALICE"}`。ERP 必须登记配置中的 Octop 回跳地址及申请的业务和离线访问范围。
+
+员工从 **企业助手 → 采购申请 → 个人 ERP 授权** 前往 ERP 授权。回跳后 Octop 按登录员工换取工作负载凭据，连接网关的同一 Modern 服务。网关校验一次性的回跳状态、PKCE、服务、员工及账号，并加密保存令牌。最接近到期的一次实际工具调用会在许可期限内自动续期，同一份审批可继续办理。员工授权的有效期限受 ERP 刷新授权和审核人员设定的委托期限共同约束。重新授权会产生新的版本，旧审批需重新提交。
+
+服务端调用 `POST /mcp/{tenant}/{service}/modern/employee-delegation` 时使用对应 Modern MCP 端点的令牌受众。请求包含已授权的 `tool` 和 `action`，支持 `STATUS`、`START`、`COMPLETE` 和 `REVOKE`。仅 `COMPLETE` 传入回跳的 `state` 和 `code`。响应仅包含授权状态、账号和相应的过期时间、授权地址或 ERP 撤销确认结果。每次发布时应先部署网关，再部署 Octop 的授权入口。
+
+员工点击撤销，网关清除本地 ERP 凭据并向 ERP 请求撤权。ERP 未确认时页面会明确显示，本地调用仍停止。ERP 拒绝刷新、有效期限届满或账号校验不符时，员工需要重新授权。对于目前使用预配令牌的连接，可为员工授权安排独立连接并将工具重新发布到对应的服务，旧申请保留原执行和对账范围。
 
 ### 实时复核员工工作负载
 
@@ -130,6 +142,7 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 - Flyway V8 增加连接启停状态，并为新申请记录连接标识和启停版本。原有申请沿用旧绑定。所有网关实例升级完成后启用多环境目录和启停操作。
 - Flyway V9 新增员工委托目录和审批账号记录。所有网关实例升级完成后再发布员工委托工具，并按测试账套验证个人凭据和撤权。
 - Flyway V10 为员工委托保存工作负载目录版本。先升级所有参与通讯录同步的 Octop 实例并完成一次同步，验证状态端点后再为相应的网关签发方启用实时复核。
+- Flyway V11 新增加密员工 OAuth 凭据和一次性授权挑战。所有网关实例升级完成后再启用 `EMP_EMPLOYEE_OAUTH_FILE`，并限制对 `EMP_WRITE_DATA_KEY` 的读权限及备份范围。
 - 对 MySQL 使用一致性备份，例如由 DBA 使用受控连接执行带 `--single-transaction --no-tablespaces --set-gtid-purged=OFF` 的逻辑导出，附带恢复策略和备份校验。恢复到专用数据库后核对权限、活动版本、审核及审计记录。
 - 灾备恢复先保持写入开关关闭。保留与数据对应的 workflow 加密密钥、Key pepper、连接器配置及可信根。结合外部系统记录复核审批、已经认领的请求及备份时点后的业务副作用，再按运营流程恢复写入。
 - 业务 HTTP 与指标端区分。监控请求成功数、数据源连接池、readiness、`emp_mcp_actions_seconds` 与下游失败码。指标标签只使用系统动作和结果码。审计与写入台账需按组织政策备份、限制访问与归档。

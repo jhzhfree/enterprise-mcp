@@ -1,0 +1,138 @@
+package io.enterprisemcp.runtime;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import io.enterprisemcp.admin.PublisherAdmin;
+import io.enterprisemcp.domain.Models.Actor;
+import io.enterprisemcp.domain.Models.RequestContext;
+import io.enterprisemcp.domain.Models.Role;
+import io.enterprisemcp.domain.Models.WorkloadPrincipal;
+import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.security.Credentials;
+import io.enterprisemcp.security.ExternalIdentities;
+import io.enterprisemcp.security.OAuthAuthorities;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class EmployeeConsentTest {
+    private static final String TENANT = "acme";
+    private static final String CONNECTION = "erp-employee-test";
+    private static final String SERVICE = "procurement";
+    private static final String ISSUER = "https://octop.example/identity";
+    private static final String GENERATION = "a".repeat(64);
+
+    @MockitoBean EmployeeOAuth oauth;
+    @MockitoBean OAuthAuthorities authorities;
+    @Autowired EmployeeAccounts accounts;
+    @Autowired ExternalIdentities identities;
+    @Autowired PublisherAdmin publisher;
+    @Autowired JdbcTemplate jdbc;
+
+    @DynamicPropertySource
+    static void fixtures(DynamicPropertyRegistry properties) {
+        properties.add("EMP_CONNECTORS_FILE", () -> "../docs/examples/erp-employee.connectors.json");
+        properties.add("EMP_UPSTREAM_ERP_EMPLOYEE_ASSERTION", () -> Credentials.base64(new byte[32]));
+        properties.add("EMP_WRITE_DATA_KEY", () -> Credentials.base64(new byte[32]));
+        properties.add("EMP_ENABLE_WRITES", () -> true);
+    }
+
+    @Test
+    void recordsConsentRenewsOnceUnderConcurrentUseAndInvalidatesExpiredAndRevokedAccess() {
+        String subject = "employee-" + UUID.randomUUID().toString().substring(0, 12);
+        String account = "ERP-" + subject;
+        var reviewer = context("reviewer", Role.REVIEWER);
+        publisher.createAgent(context("author", Role.AUTHOR), subject, "Employee");
+        identities.bind(TENANT, subject, ISSUER, subject);
+        var employee = new RequestContext(new Actor(TENANT, subject, "Employee", Role.AGENT), UUID.randomUUID().toString(),
+                new WorkloadPrincipal(ISSUER, subject), GENERATION);
+        when(authorities.workloadState(TENANT, ISSUER, subject)).thenReturn(new OAuthAuthorities.WorkloadState(true, GENERATION));
+        var provider = new EmployeeOAuth.Provider(null, "fixture-secret", "fixture-provider");
+        when(oauth.provider(TENANT, CONNECTION)).thenReturn(provider);
+        when(oauth.authorization(eq(provider), anyString(), anyString())).thenAnswer(invocation ->
+                "https://erp.example/authorize?state=" + invocation.getArgument(1, String.class));
+        when(oauth.exchange(eq(provider), eq("approval-code"), anyString(), eq(account)))
+                .thenReturn(tokens("initial-access", "initial-refresh"));
+        when(oauth.refresh(provider, "initial-refresh", account)).thenReturn(tokens("rotated-access", "rotated-refresh"));
+        when(oauth.revoke(provider, "initial-refresh")).thenReturn(true);
+        var approved = accounts.set(reviewer, CONNECTION, subject, new EmployeeAccounts.Change(null, ISSUER, subject, account,
+                null, Set.of("CC-OPS"), Instant.now().plusSeconds(1200)));
+        assertThat(status(employee).state()).isEqualTo("REQUIRED");
+        String state = begin(employee);
+        assertThatThrownBy(() -> accounts.consent(employee, CONNECTION, "other", EmployeeAccounts.Action.COMPLETE, state, "approval-code"))
+                .isInstanceOf(Problem.class);
+        complete(employee, state);
+        String consentId = accounts.get(TENANT, CONNECTION, subject).id();
+        assertThat(consentId).isNotEqualTo(approved.id());
+        byte[] stored = jdbc.queryForObject("SELECT oauth_tokens FROM emp_employee_execution_account WHERE subject=?", byte[].class, subject);
+        assertThat(new String(stored, StandardCharsets.UTF_8)).doesNotContain("initial-access", "initial-refresh");
+        assertThatThrownBy(() -> complete(employee, state)).isInstanceOf(Problem.class);
+
+        jdbc.update("""
+                UPDATE emp_employee_execution_account SET oauth_access_expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND,
+                oauth_renew_after=UTC_TIMESTAMP(6)-INTERVAL 2 SECOND WHERE subject=?
+                """, subject);
+        assertThat(status(employee).state()).isEqualTo("RENEWABLE");
+        when(oauth.refresh(provider, "initial-refresh", account))
+                .thenThrow(new Problem(503, "EMPLOYEE_OAUTH_UNAVAILABLE", "Temporary ERP outage"))
+                .thenReturn(tokens("rotated-access", "rotated-refresh"));
+        accounts.maintain(employee, CONNECTION, "CC-OPS");
+        assertThat(status(employee).state()).isEqualTo("RENEWABLE");
+        assertThatThrownBy(() -> accounts.resolve(employee, CONNECTION, "CC-OPS", false)).isInstanceOf(Problem.class);
+        CompletableFuture.allOf(
+                CompletableFuture.runAsync(() -> accounts.maintain(employee, CONNECTION, "CC-OPS")),
+                CompletableFuture.runAsync(() -> accounts.maintain(employee, CONNECTION, "CC-OPS"))).join();
+        verify(oauth, times(2)).refresh(provider, "initial-refresh", account);
+        assertThat(accounts.resolve(employee, CONNECTION, "CC-OPS", false).bearer()).isEqualTo("rotated-access");
+        assertThat(accounts.get(TENANT, CONNECTION, subject).id()).isEqualTo(consentId);
+
+        jdbc.update("UPDATE emp_employee_execution_account SET oauth_refresh_expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE subject=?", subject);
+        assertThat(status(employee).state()).isEqualTo("EXPIRED");
+        assertThatThrownBy(() -> accounts.resolve(employee, CONNECTION, "CC-OPS", false)).isInstanceOf(Problem.class);
+        complete(employee, begin(employee));
+        assertThat(accounts.get(TENANT, CONNECTION, subject).id()).isNotEqualTo(consentId);
+        var revoked = accounts.consent(employee, CONNECTION, SERVICE, EmployeeAccounts.Action.REVOKE, null, null);
+        assertThat(revoked.providerRevoked()).isTrue();
+        assertThat(status(employee).state()).isEqualTo("REVOKED");
+        assertThatThrownBy(() -> accounts.resolve(employee, CONNECTION, "CC-OPS", false)).isInstanceOf(Problem.class);
+    }
+
+    private EmployeeAccounts.Consent status(RequestContext employee) {
+        return accounts.consent(employee, CONNECTION, SERVICE, EmployeeAccounts.Action.STATUS, null, null);
+    }
+
+    private String begin(RequestContext employee) {
+        return accounts.consent(employee, CONNECTION, SERVICE, EmployeeAccounts.Action.START, null, null)
+                .authorizationUrl().split("state=", 2)[1];
+    }
+
+    private void complete(RequestContext employee, String state) {
+        assertThat(accounts.consent(employee, CONNECTION, SERVICE, EmployeeAccounts.Action.COMPLETE, state, "approval-code").state())
+                .isEqualTo("ACTIVE");
+    }
+
+    private static RequestContext context(String subject, Role role) {
+        return new RequestContext(new Actor(TENANT, subject, subject, role), UUID.randomUUID().toString());
+    }
+
+    private static EmployeeOAuth.Tokens tokens(String access, String refresh) {
+        return new EmployeeOAuth.Tokens(access, refresh, Duration.ofMinutes(1), Duration.ofMinutes(10));
+    }
+}

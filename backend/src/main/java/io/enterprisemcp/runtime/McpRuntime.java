@@ -99,6 +99,7 @@ public class McpRuntime {
                 if (!scope.maySubmitWrite()) {
                     throw Problem.unavailable();
                 }
+                accounts.maintain(view.request(), connection, normalized.path("asset_id").textValue());
                 result = writes.invoke(view, operation, tool, normalized);
             } else {
                 audit(view, "MCP_CALL", target, "STARTED", start);
@@ -161,6 +162,16 @@ public class McpRuntime {
         return !contracts.writes(view.tenant(), tool);
     }
 
+    public EmployeeAccounts.Consent delegation(View view, String name, EmployeeAccounts.Action action, String state, String code) {
+        Tool tool = (Tool) resolve(view, Kind.TOOL, name);
+        Scope scope = requireUse(view, tool);
+        var operation = catalog.find(view.tenant(), tool.operation());
+        if (!scope.maySubmitWrite() || !operation.definition().writes() || action == null) {
+            throw Problem.unavailable();
+        }
+        return accounts.consent(view.request(), operation.connectionKey(), view.slug(), action, state, code);
+    }
+
     private JsonNode writeReceiptSchema(View view, WriteRequest request, String asset) {
         Tool tool = (Tool) resolve(view, Kind.TOOL, request.tool());
         Scope scope = view.scopes().get(new CapabilityRef(Kind.TOOL, tool.key()));
@@ -215,7 +226,9 @@ public class McpRuntime {
     private JsonNode readUpstream(View view, Operation operation, JsonNode arguments, JsonNode schema, long start) {
         EmployeeAccounts.Execution execution = null;
         if (operation.delegated()) {
-            execution = accounts.resolve(view.request(), operation.connectionKey(), arguments.path("asset_id").textValue(), false);
+            String asset = arguments.path("asset_id").textValue();
+            accounts.maintain(view.request(), operation.connectionKey(), asset);
+            execution = accounts.resolve(view.request(), operation.connectionKey(), asset, false);
             audit(view, "MCP_EXECUTION_ACCOUNT", operation.connectionKey() + "/" + execution.account(), "STARTED", start);
         }
         return rest.execute(operation, view.actor(), arguments, schema, execution);

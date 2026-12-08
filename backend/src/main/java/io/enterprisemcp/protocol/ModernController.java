@@ -42,10 +42,12 @@ public class ModernController {
     private static final String REQUEST = ModernController.class.getName() + ".request";
     private final HttpServletMcpTransport transport;
     private final McpServer server;
+    private final McpRuntime runtime;
 
     private record RouteRequest(RequestContext context, String tenant, String service) {}
 
     public ModernController(ObjectMapper mapper, McpRuntime runtime, Credentials credentials) {
+        this.runtime = runtime;
         var sdkMapper = new JacksonMcpJsonMapper(mapper);
         server = McpServer.builder().jsonMapper(sdkMapper)
                 .serverInfo(McpSchema.Implementation.builder("enterprise-mcp", "1.3.0").build())
@@ -56,6 +58,19 @@ public class ModernController {
                 .jsonMapper(sdkMapper).endpoint("/modern").maxRequestSize(256 * 1024)
                 .contextExtractor(request -> McpTransportContext.create(Map.of(REQUEST, request.getAttribute(REQUEST))))
                 .build();
+    }
+
+    record DelegationRequest(String tool, io.enterprisemcp.runtime.EmployeeAccounts.Action action, String state, String code) {}
+
+    @PostMapping(value = "/employee-delegation", consumes = MediaType.APPLICATION_JSON_VALUE)
+    io.enterprisemcp.runtime.EmployeeAccounts.Consent delegation(
+            @org.springframework.web.bind.annotation.RequestBody DelegationRequest form, HttpServletRequest request,
+            @PathVariable String tenant, @PathVariable String service) {
+        if (!(request.getAttribute(RequestGuard.CONTEXT) instanceof RequestContext context)) {
+            throw new Problem(401, "UNAUTHORIZED", "A valid access credential is required.");
+        }
+        var view = runtime.open(context, tenant, service, "EMPLOYEE_OAUTH");
+        return runtime.delegation(view, form.tool(), form.action(), form.state(), form.code());
     }
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
