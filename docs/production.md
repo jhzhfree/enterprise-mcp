@@ -63,6 +63,8 @@ docker compose --env-file publisher.env -f deploy/compose.yaml run --rm --no-dep
 
 审计按连接标识筛选 `CONNECTION_SUSPEND`、`CONNECTION_ENABLE` 和 `MCP_CONNECTION`。调用事件可通过请求 ID 与服务、工具及审批事件关联。预检仅校验本地配置和秘密绑定，账套、服务账号、真实连通性及幂等执行需要在授权环境验收。
 
+Jira Data Center 连接通过只读适配器提供按项目授权的工单查询。除了网关目录和共享断言凭据，将 Jira 服务账号 PAT 单独挂载到适配器。上线前分别验收获准项目、跨项目拒绝、连接停用和 Jira 故障恢复。[Jira Data Center 接入](integration.md#jira-data-center-工单查询)
+
 ### 预配员工账号委托
 
 给目标连接设置 `accountMode` 为 `EMPLOYEE_DELEGATION`，分配独立的 `employeeCredentialPrefix`，并让工具操作引用该连接。固定账号继续使用其原有连接。员工模式使用按人登记的工作负载 JWT、服务和资产授权，以及该连接的当前个人委托。部署人员将企业业务系统发放的个人凭据置于连接专用秘密命名空间。示例在测试连接中使用 `EMP_UPSTREAM_DELEGATED_ERP_TEST_` 前缀。[员工采购连接示例](examples/erp-employee.connectors.json)

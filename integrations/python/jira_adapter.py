@@ -1,0 +1,161 @@
+"""Expose project-scoped Jira Data Center issue reads to Enterprise MCP."""
+
+import argparse
+from collections.abc import Mapping
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import ssl
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+
+from enterprise_mcp_adapter import Caller, ReadAdapter, http_handler
+
+_OPERATION = "jira_issue_read"
+_PROJECT = re.compile(r"[A-Z][A-Z0-9_]{0,31}")
+_ISSUE = re.compile(r"[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}")
+_PAT = re.compile(r"[A-Za-z0-9._~+/=-]{1,4096}")
+_CONTEXT_PATH = re.compile(r"(?:/[A-Za-z0-9_-]+)*")
+_FIELDS = urlencode({"fields": "project,summary,status,issuetype"})
+_MAX_RESPONSE = 64 * 1024
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _origin(value: str) -> str:
+    try:
+        if not value or any(character.isspace() or character == "\\" for character in value):
+            raise ValueError
+        url = urlsplit(value)
+        path = url.path.removesuffix("/")
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or "?" in value or "#" in value or url.port == 0 or not _CONTEXT_PATH.fullmatch(path)):
+            raise ValueError
+    except ValueError:
+        raise ValueError("Set EMP_JIRA_ORIGIN to a Jira HTTPS base URL with an optional context path.") from None
+    return url._replace(path=path).geturl()
+
+
+class JiraIssues:
+    def __init__(self, origin: str, pat: str, *, ca_file: str | None = None):
+        self._origin = _origin(origin)
+        if not _PAT.fullmatch(pat):
+            raise ValueError("Set EMP_JIRA_API_TOKEN to the Jira service account's personal access token.")
+        self._pat = pat
+        context = ssl.create_default_context()
+        if ca_file:
+            context.load_verify_locations(cafile=ca_file)
+        self._opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), _NoRedirect())
+
+    def lookup(self, caller: Caller, query: Mapping[str, str]) -> dict[str, str] | None:
+        project = caller.asset
+        issue = query.get("issueKey", "")
+        if (not _PROJECT.fullmatch(project) or not _ISSUE.fullmatch(issue)
+                or issue.rsplit("-", 1)[0] != project):
+            return None
+
+        request = Request(f"{self._origin}/rest/api/2/issue/{issue}?{_FIELDS}", headers={
+            "Accept": "application/json", "Authorization": "Bearer " + self._pat,
+        })
+        try:
+            with self._opener.open(request, timeout=2) as response:
+                if response.status != 200:
+                    raise ValueError("Invalid Jira response status.")
+                raw = response.read(_MAX_RESPONSE + 1)
+        except HTTPError as error:
+            error.close()
+            if error.code in (403, 404):
+                return None
+            raise ValueError("Jira issue lookup failed.") from None
+        if len(raw) > _MAX_RESPONSE:
+            raise ValueError("Jira response exceeds the size limit.")
+        document = json.loads(raw)
+        if not isinstance(document, dict):
+            raise ValueError("Jira returned an invalid issue.")
+        fields = document.get("fields")
+        project_field = fields.get("project") if isinstance(fields, dict) else None
+        if not isinstance(project_field, dict) or not isinstance(project_field.get("key"), str):
+            raise ValueError("Jira response is missing the issue project.")
+        if document.get("key") != issue or project_field["key"] != project:
+            return None
+        return {
+            "projectKey": project_field["key"],
+            "issueKey": document["key"],
+            "summary": _text(fields.get("summary"), 256),
+            "status": _name(fields.get("status")),
+            "issueType": _name(fields.get("issuetype")),
+        }
+
+
+def _text(value, limit: int) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ValueError("Jira issue fields are missing or out of range.")
+    return value
+
+
+def _name(value) -> str:
+    return _text(value.get("name") if isinstance(value, dict) else None, 120)
+
+
+def _catalog_entry(catalog: dict, collection: str, key: str) -> dict:
+    rows = catalog.get(collection)
+    if not isinstance(rows, list) or not isinstance(key, str):
+        raise ValueError(f"Expected a Jira entry in the catalog's {collection} list.")
+    matches = [row for row in rows if isinstance(row, dict) and row.get("key") == key]
+    if len(matches) != 1:
+        raise ValueError(f"Expected a unique Jira entry in the catalog's {collection} list.")
+    return matches[0]
+
+
+def build_adapter(catalog: dict, jira: JiraIssues, *, operation: str = _OPERATION,
+                  secrets: Mapping[str, str] | None = None) -> ReadAdapter:
+    """Use the tenant and gateway credentials from the registered business connection."""
+    if not isinstance(catalog, dict):
+        raise ValueError("Use a structured business connector catalog.")
+    definition = _catalog_entry(catalog, "operations", operation)
+    connection = _catalog_entry(catalog, "connections", definition.get("connection"))
+    if (connection.get("accountMode") is not None or not connection.get("credentialEnv")
+            or definition.get("query") != {"issueKey": "issue_key"}):
+        raise ValueError("Use a fixed-account Jira connection and the issueKey query mapping.")
+    normalized = {
+        **definition, "tenants": [connection.get("tenant")],
+        "assertionKeyEnv": connection.get("assertionKeyEnv"), "credentialEnv": connection["credentialEnv"],
+    }
+    return ReadAdapter([normalized], {operation: jira.lookup}, secrets=secrets)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--catalog", type=Path, required=True)
+    parser.add_argument("--operation", default=_OPERATION)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=9443)
+    parser.add_argument("--cert", required=True)
+    parser.add_argument("--tls-key", required=True)
+    args = parser.parse_args()
+    try:
+        catalog = json.loads(args.catalog.read_bytes())
+        jira = JiraIssues(os.environ.get("EMP_JIRA_ORIGIN", ""), os.environ.get("EMP_JIRA_API_TOKEN", ""),
+                          ca_file=os.environ.get("EMP_JIRA_CA_FILE") or None)
+        adapter = build_adapter(catalog, jira, operation=args.operation)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(args.cert, args.tls_key)
+    except (OSError, RecursionError):
+        parser.error("Could not load the Jira adapter catalog or TLS certificates.")
+    except ValueError as error:
+        parser.error(str(error))
+
+    with ThreadingHTTPServer((args.bind, args.port), http_handler(adapter.response)) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

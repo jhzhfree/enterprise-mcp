@@ -251,6 +251,21 @@ python3 integrations/python/inventory_adapter.py --catalog /run/config/connector
 
 部署时将适配器的 HTTPS 域名、端口和固定 IPv4 地址写入目录。Publisher 和适配器从秘密存储注入目录引用的同一组密钥及服务凭证。长期运行可将上述 WSGI 应用交给生产 Web 服务，独立适配器的业务函数可调用厂商 SDK、RPC 或私有网络中的既有服务。[双操作连接器示例](examples/inventory-adapter.connectors.json) · [Python 参考适配器](../integrations/python/inventory_adapter.py) · [受控写入](production.md#受控业务写入)
 
+### Jira Data Center 工单查询
+
+Jira 适配器通过 Data Center 的 REST API 和专用只读账号 PAT 查询单张工单。企业为该账号授予所需项目的 Browse Projects 权限，并在 Publisher 中按员工工作负载分别授予工具及项目范围。传给工具的 `asset_id` 是 Jira 项目键，`issue_key` 是该项目的工单编号。
+
+1. 将 Jira 目录示例中的连接、系统和操作合并到部署目录。为适配器登记固定 HTTPS 域名和 IPv4 地址，并在网关与适配器注入 `EMP_UPSTREAM_JIRA_ASSERTION` 及 `EMP_UPSTREAM_JIRA_ADAPTER_TOKEN`。测试和生产各用独立连接、密钥与 Jira 服务账号。[Jira 目录示例](examples/jira-read.connectors.json)
+2. 仅在 Jira 适配器设置 `EMP_JIRA_ORIGIN` 和 `EMP_JIRA_API_TOKEN`。Jira 使用上下文路径时填写完整的基础地址，例如 `https://jira.example.internal/tracker`。私有 CA 证书通过 `EMP_JIRA_CA_FILE` 加载。适配器可从源码启动，也可安装 Python 适配器包后调用 `emp-mcp-jira-adapter`。
+3. 将示例能力加入新服务的草稿，完成模拟测试、审核和激活。为连接 Octop 的每个员工工作负载授予该服务的连接权、`get_jira_issue` 的发现与调用权，以及对应的 Jira 项目键。工作负载的令牌受众使用该服务的 Modern 端点。[工单工具能力](examples/jira-issue.capability.json)
+
+```sh
+python3 integrations/python/jira_adapter.py --catalog /run/config/connectors.json \
+  --bind 0.0.0.0 --port 9443 --cert /run/config/tls.crt --tls-key /run/secrets/tls.key
+```
+
+用对应员工的 MCP 身份调用 `get_jira_issue`，参数例如 `{"asset_id":"PLAT","issue_key":"PLAT-42"}`。网关按项目授权拦截越界调用。适配器核对签名中的项目、工单前缀和 Jira 实际返回的项目及工单编号。响应固定包含项目、工单编号、标题、状态和类型。授权范围外、工单不存在或已移动至其他项目时返回资源不可用。连接失败、超时、限流和无效响应通过网关返回上游错误；可用请求 ID 在审计中核对服务与连接。
+
 ### 同一适配器接入查询与审批写入
 
 `BusinessAdapter` 使用同一份连接器目录注册读回调与审批写入回调。各操作可以使用各自的租户、密钥、服务凭证、资产参数和域名。部署时可把 ERP、OA 和 WMS 分别放在拥有相应权限的进程中，也可在同一受管进程注册多个操作。

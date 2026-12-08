@@ -1,0 +1,28 @@
+{
+  "kind": "TOOL",
+  "key": "get_jira_issue",
+  "title": "按项目查询 Jira 工单",
+  "operation": "jira_issue_read",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {"type": "string", "maxLength": 32, "description": "已获授权的 Jira 项目键，例如 PLAT"},
+      "issue_key": {"type": "string", "maxLength": 51, "description": "该项目中的 Jira 工单编号，例如 PLAT-42"}
+    },
+    "required": ["asset_id", "issue_key"],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {"type": "string", "maxLength": 32},
+      "issue_key": {"type": "string", "maxLength": 51},
+      "summary": {"type": "string", "maxLength": 256},
+      "status": {"type": "string", "maxLength": 120},
+      "issue_type": {"type": "string", "maxLength": 120}
+    },
+    "required": ["asset_id", "issue_key", "summary", "status", "issue_type"],
+    "additionalProperties": false
+  },
+  "sampleArguments": {"asset_id": "PLAT", "issue_key": "PLAT-42"}
+}

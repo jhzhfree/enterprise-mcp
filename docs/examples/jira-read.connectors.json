@@ -1,0 +1,42 @@
+{
+  "systems": [
+    {"key": "jira", "tenant": "acme", "name": "Jira 项目管理"}
+  ],
+  "connections": [
+    {
+      "key": "jira-test",
+      "tenant": "acme",
+      "system": "jira",
+      "environment": "TEST",
+      "origin": "https://jira-adapter.example.internal:9443",
+      "pinnedIpv4": "10.42.0.31",
+      "allowPrivate": true,
+      "assertionKeyEnv": "EMP_UPSTREAM_JIRA_ASSERTION",
+      "credentialEnv": "EMP_UPSTREAM_JIRA_ADAPTER_TOKEN"
+    }
+  ],
+  "operations": [
+    {
+      "key": "jira_issue_read",
+      "title": "按项目查询 Jira 工单",
+      "connection": "jira-test",
+      "path": "/jira/projects/{asset}/issue",
+      "query": {"issueKey": "issue_key"},
+      "output": {
+        "asset_id": "/projectKey",
+        "issue_key": "/issueKey",
+        "summary": "/summary",
+        "status": "/status",
+        "issue_type": "/issueType"
+      },
+      "timeoutMs": 3500,
+      "fixture": {
+        "projectKey": "PLAT",
+        "issueKey": "PLAT-42",
+        "summary": "核对采购流程培训计划",
+        "status": "In Progress",
+        "issueType": "Task"
+      }
+    }
+  ]
+}

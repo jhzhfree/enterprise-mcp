@@ -8,5 +8,8 @@ version = "0.1.0"
 description = "Host read and approved-write Enterprise MCP Publisher connector operations"
 requires-python = ">=3.10"
 
+[project.scripts]
+emp-mcp-jira-adapter = "jira_adapter:main"
+
 [tool.setuptools]
-py-modules = ["enterprise_mcp_adapter"]
+py-modules = ["enterprise_mcp_adapter", "jira_adapter"]
