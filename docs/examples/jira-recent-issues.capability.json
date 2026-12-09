@@ -1,0 +1,39 @@
+{
+  "kind": "TOOL",
+  "key": "list_jira_issues",
+  "title": "列出 Jira 项目最近更新的工单",
+  "operation": "jira_issue_list",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {"type": "string", "minLength": 1, "maxLength": 32, "description": "已获授权的 Jira 项目键，例如 PLAT"}
+    },
+    "required": ["asset_id"],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {"type": "string", "maxLength": 32},
+      "issues": {
+        "type": "array",
+        "maxItems": 10,
+        "items": {
+          "type": "object",
+          "properties": {
+            "issue_key": {"type": "string", "maxLength": 51},
+            "summary": {"type": "string", "maxLength": 256},
+            "status": {"type": "string", "maxLength": 120},
+            "issue_type": {"type": "string", "maxLength": 120}
+          },
+          "required": ["issue_key", "summary", "status", "issue_type"],
+          "additionalProperties": false
+        }
+      },
+      "has_more": {"type": "boolean"}
+    },
+    "required": ["asset_id", "issues", "has_more"],
+    "additionalProperties": false
+  },
+  "sampleArguments": {"asset_id": "PLAT"}
+}

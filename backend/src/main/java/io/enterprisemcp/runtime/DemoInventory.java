@@ -85,7 +85,7 @@ public class DemoInventory {
         return new Definition(key, title, INVENTORY.keySet(), "demo:inventory", "127.0.0.1",
                 false, path, Map.of(), Map.of("asset_id", "/assetId",
                 "mount", "/disk/mount", "usage_percent", "/disk/usedPercent"),
-                null, null, 1800, fixture("SERVER-001", 68), null, null, assetQuery);
+                null, null, 1800, fixture("SERVER-001", 68), null, null, assetQuery, null);
     }
 
     Definition writeOperation() {
@@ -93,7 +93,7 @@ public class DemoInventory {
                 false, PREFIX + "{asset}" + WRITE_SUFFIX, Map.of(), Map.of("asset_id", "/assetId",
                 "maintenance_id", "/maintenanceId", "status", "/status"),
                 null, null, 1800, ticketResult("SERVER-001", "sample-ticket"), OperationCatalog.Mode.APPROVED_WRITE,
-                Map.of("note", "note"), null);
+                Map.of("note", "note"), null, null);
     }
 
     Definition procurementOperation() {
@@ -103,7 +103,7 @@ public class DemoInventory {
                 null, null, 1800, requisitionResult("CC-OPS", "sample-procurement"),
                 OperationCatalog.Mode.APPROVED_WRITE, Map.of("itemCode", "item_code", "quantity", "quantity",
                 "amountMinor", "amount_minor", "currency", "currency", "reason", "reason",
-                "requestedBy", "requested_by"), null);
+                "requestedBy", "requested_by"), null, null);
     }
 
     private JsonNode requisitionResult(String center, String id) {

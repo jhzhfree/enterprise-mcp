@@ -37,6 +37,39 @@
         "status": "In Progress",
         "issueType": "Task"
       }
+    },
+    {
+      "key": "jira_issue_list",
+      "title": "列出 Jira 项目最近更新的工单",
+      "connection": "jira-test",
+      "path": "/jira/projects/{asset}/recent-issues",
+      "query": {},
+      "output": {
+        "asset_id": "/projectKey",
+        "issues": "/issues",
+        "has_more": "/hasMore"
+      },
+      "rowOutput": {
+        "issues": {
+          "issue_key": "/issueKey",
+          "summary": "/summary",
+          "status": "/status",
+          "issue_type": "/issueType"
+        }
+      },
+      "timeoutMs": 3500,
+      "fixture": {
+        "projectKey": "PLAT",
+        "issues": [
+          {
+            "issueKey": "PLAT-42",
+            "summary": "核对采购流程培训计划",
+            "status": "In Progress",
+            "issueType": "Task"
+          }
+        ],
+        "hasMore": false
+      }
     }
   ]
 }

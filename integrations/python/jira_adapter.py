@@ -15,12 +15,14 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Requ
 from enterprise_mcp_adapter import Caller, ReadAdapter, http_handler
 
 _OPERATION = "jira_issue_read"
+_LIST_OPERATION = "jira_issue_list"
 _PROJECT = re.compile(r"[A-Z][A-Z0-9_]{0,31}")
 _ISSUE = re.compile(r"[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}")
 _PAT = re.compile(r"[A-Za-z0-9._~+/=-]{1,4096}")
 _CONTEXT_PATH = re.compile(r"(?:/[A-Za-z0-9_-]+)*")
-_FIELDS = urlencode({"fields": "project,summary,status,issuetype"})
+_FIELDS = "project,summary,status,issuetype"
 _MAX_RESPONSE = 64 * 1024
+_LIST_LIMIT = 10
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -60,7 +62,35 @@ class JiraIssues:
                 or issue.rsplit("-", 1)[0] != project):
             return None
 
-        request = Request(f"{self._origin}/rest/api/2/issue/{issue}?{_FIELDS}", headers={
+        document = self._get(f"issue/{issue}", {"fields": _FIELDS})
+        return _project_issue(document, project, issue) if document is not None else None
+
+    def recent(self, caller: Caller, query: Mapping[str, str]) -> dict | None:
+        project = caller.asset
+        if not _PROJECT.fullmatch(project) or query:
+            return None
+        document = self._get("search", {
+            "jql": f'project = "{project}" ORDER BY updated DESC, key ASC',
+            "fields": _FIELDS, "startAt": 0, "maxResults": _LIST_LIMIT,
+        })
+        if document is None:
+            return None
+        issues, total, start = (document.get(name) for name in ("issues", "total", "startAt"))
+        if (not isinstance(issues, list) or len(issues) > _LIST_LIMIT
+                or type(start) is not int or start != 0 or type(total) is not int or total < len(issues)):
+            raise ValueError("Jira returned an invalid search response.")
+        rows = []
+        seen = set()
+        for item in issues:
+            row = _project_issue(item, project)
+            if row is None or row["issueKey"] in seen:
+                raise ValueError("Jira returned an invalid search issue.")
+            seen.add(row["issueKey"])
+            rows.append(row)
+        return {"projectKey": project, "issues": rows, "hasMore": total > len(rows)}
+
+    def _get(self, path: str, query: Mapping[str, str | int]) -> dict | None:
+        request = Request(f"{self._origin}/rest/api/2/{path}?{urlencode(query)}", headers={
             "Accept": "application/json", "Authorization": "Bearer " + self._pat,
         })
         try:
@@ -72,25 +102,31 @@ class JiraIssues:
             error.close()
             if error.code in (403, 404):
                 return None
-            raise ValueError("Jira issue lookup failed.") from None
+            raise ValueError("Jira issue request failed.") from None
         if len(raw) > _MAX_RESPONSE:
             raise ValueError("Jira response exceeds the size limit.")
         document = json.loads(raw)
         if not isinstance(document, dict):
-            raise ValueError("Jira returned an invalid issue.")
-        fields = document.get("fields")
-        project_field = fields.get("project") if isinstance(fields, dict) else None
-        if not isinstance(project_field, dict) or not isinstance(project_field.get("key"), str):
-            raise ValueError("Jira response is missing the issue project.")
-        if document.get("key") != issue or project_field["key"] != project:
-            return None
-        return {
-            "projectKey": project_field["key"],
-            "issueKey": document["key"],
-            "summary": _text(fields.get("summary"), 256),
-            "status": _name(fields.get("status")),
-            "issueType": _name(fields.get("issuetype")),
-        }
+            raise ValueError("Jira returned an invalid response.")
+        return document
+
+
+def _project_issue(document, project: str, expected_key: str | None = None) -> dict[str, str] | None:
+    fields = document.get("fields") if isinstance(document, dict) else None
+    project_field = fields.get("project") if isinstance(fields, dict) else None
+    if not isinstance(project_field, dict) or not isinstance(project_field.get("key"), str):
+        raise ValueError("Jira response is missing the issue project.")
+    issue = document.get("key")
+    if (not isinstance(issue, str) or not _ISSUE.fullmatch(issue)
+            or issue.rsplit("-", 1)[0] != project or project_field["key"] != project
+            or (expected_key is not None and issue != expected_key)):
+        return None
+    return {
+        "projectKey": project, "issueKey": issue,
+        "summary": _text(fields.get("summary"), 256),
+        "status": _name(fields.get("status")),
+        "issueType": _name(fields.get("issuetype")),
+    }
 
 
 def _text(value, limit: int) -> str:
@@ -123,11 +159,20 @@ def build_adapter(catalog: dict, jira: JiraIssues, *, operation: str = _OPERATIO
     if (connection.get("accountMode") is not None or not connection.get("credentialEnv")
             or definition.get("query") != {"issueKey": "issue_key"}):
         raise ValueError("Use a fixed-account Jira connection and the issueKey query mapping.")
-    normalized = {
-        **definition, "tenants": [connection.get("tenant")],
-        "assertionKeyEnv": connection.get("assertionKeyEnv"), "credentialEnv": connection["credentialEnv"],
+    auth = {
+        "tenants": [connection.get("tenant")], "assertionKeyEnv": connection.get("assertionKeyEnv"),
+        "credentialEnv": connection["credentialEnv"],
     }
-    return ReadAdapter([normalized], {operation: jira.lookup}, secrets=secrets)
+    definitions = [{**definition, **auth}]
+    handlers = {operation: jira.lookup}
+    if any(row.get("key") == _LIST_OPERATION for row in catalog["operations"] if isinstance(row, dict)):
+        recent = _catalog_entry(catalog, "operations", _LIST_OPERATION)
+        if (operation == _LIST_OPERATION or recent.get("connection") != definition.get("connection")
+                or recent.get("query") != {}):
+            raise ValueError("Use the same Jira connection and a fixed project search.")
+        definitions.append({**recent, **auth})
+        handlers[_LIST_OPERATION] = jira.recent
+    return ReadAdapter(definitions, handlers, secrets=secrets)
 
 
 def main():

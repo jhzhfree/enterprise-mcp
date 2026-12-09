@@ -254,7 +254,7 @@ python3 integrations/python/inventory_adapter.py --catalog /run/config/connector
 
 ### Jira Data Center 工单查询
 
-Jira 适配器通过 Data Center 的 REST API 和专用只读账号 PAT 查询单张工单。企业为该账号授予所需项目的 Browse Projects 权限，并在 Publisher 中按员工工作负载分别授予工具及项目范围。传给工具的 `asset_id` 是 Jira 项目键，`issue_key` 是该项目的工单编号。
+Jira 适配器通过 Data Center 的 REST API 和专用只读账号 PAT 查询单张工单，也可列出单个项目中最近更新的工单。企业为该账号授予所需项目的 Browse Projects 权限，并在 Publisher 中按员工工作负载分别授予工具及项目范围。传给工具的 `asset_id` 是 Jira 项目键，`issue_key` 是该项目的工单编号。
 
 1. 将 Jira 目录示例中的连接、系统和操作合并到部署目录。为适配器登记固定 HTTPS 域名和 IPv4 地址，并在网关与适配器注入 `EMP_UPSTREAM_JIRA_ASSERTION` 及 `EMP_UPSTREAM_JIRA_ADAPTER_TOKEN`。测试和生产各用独立连接、密钥与 Jira 服务账号。[Jira 目录示例](examples/jira-read.connectors.json)
 2. 仅在 Jira 适配器设置 `EMP_JIRA_ORIGIN` 和 `EMP_JIRA_API_TOKEN`。Jira 使用上下文路径时填写完整的基础地址，例如 `https://jira.example.internal/tracker`。私有 CA 证书通过 `EMP_JIRA_CA_FILE` 加载。适配器可从源码启动，也可安装 Python 适配器包后调用 `emp-mcp-jira-adapter`。
@@ -266,6 +266,10 @@ python3 integrations/python/jira_adapter.py --catalog /run/config/connectors.jso
 ```
 
 用对应员工的 MCP 身份调用 `get_jira_issue`，参数例如 `{"asset_id":"PLAT","issue_key":"PLAT-42"}`。网关按项目授权拦截越界调用。适配器核对签名中的项目、工单前缀和 Jira 实际返回的项目及工单编号。响应固定包含项目、工单编号、标题、状态和类型。授权范围外、工单不存在或已移动至其他项目时返回资源不可用。连接失败、超时、限流和无效响应通过网关返回上游错误；可用请求 ID 在审计中核对服务与连接。
+
+开通列表时，在同一份目录加入 `jira_issue_list`，将 `list_jira_issues` 能力加入服务的新版本并激活，再给员工工作负载授予该工具的发现、调用和项目权限。调用参数例如 `{"asset_id":"PLAT"}`。适配器向 Jira 发出固定项目查询，按更新时间倒序返回最多十条工单。响应包含工单编号、标题、状态、类型和 `has_more`，空项目返回空列表。随后可用工单编号调用 `get_jira_issue`。仅登记单工单操作的现有目录继续可用。[工单列表工具能力](examples/jira-recent-issues.capability.json)
+
+连接器的 `rowOutput` 为只读列表结果登记逐行允许的字段。每个列表在 `output` 指定数组路径，在 `rowOutput` 指定行字段及其相对路径。工具输出契约应为单层数组，每行是仅含已登记标量字段的对象，`maxItems` 上限为十条。网关验证结果中声明的项目键和输出契约。
 
 ### 同一适配器接入查询与审批写入
 

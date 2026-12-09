@@ -43,8 +43,12 @@ public class OperationCatalog {
                              int timeoutMs, JsonNode fixture,
                              @JsonInclude(JsonInclude.Include.NON_NULL) Mode mode,
                              @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, String> body,
-                             @JsonInclude(JsonInclude.Include.NON_NULL) String assetQuery) {
+                             @JsonInclude(JsonInclude.Include.NON_NULL) String assetQuery,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Map<String, String>> rowOutput) {
         public boolean writes() { return mode == Mode.APPROVED_WRITE; }
+        Map<String, String> rowFields(String field) {
+            return rowOutput == null ? Map.of() : rowOutput.getOrDefault(field, Map.of());
+        }
     }
 
     public record Operation(Definition definition, URI origin, InetAddress address, String fingerprint,
@@ -191,9 +195,12 @@ public class OperationCatalog {
         } else {
             Checks.demand(definition.body() == null, "A read-only operation cannot have a request body.");
         }
-        Checks.demand(definition.output() != null && !definition.output().isEmpty() && definition.output().size() <= 24
-                && definition.output().entrySet().stream().allMatch(entry -> Checks.name(entry.getKey())
-                && entry.getValue() != null && POINTER.matcher(entry.getValue()).matches()), "Invalid operation output mapping.");
+        Checks.demand(validProjection(definition.output()), "Invalid operation output mapping.");
+        var rows = definition.rowOutput();
+        Checks.demand(rows == null || (!definition.writes() && !rows.isEmpty()
+                && rows.entrySet().stream().allMatch(entry -> !"asset_id".equals(entry.getKey())
+                && definition.output().containsKey(entry.getKey()) && validProjection(entry.getValue()))),
+                "Invalid operation row output mapping.");
         Checks.demand(definition.fixture() != null && definition.fixture().isObject(), "An operation test fixture is required.");
         URI origin = checkedOrigin(definition.origin());
         InetAddress address = checkedAddress(origin.getHost(), definition.pinnedIpv4(), definition.allowPrivate());
@@ -202,6 +209,12 @@ public class OperationCatalog {
             checkRef(definition.credentialEnv());
         }
         return new CheckedOperation(definition, origin, address, fingerprint(json, definition), null);
+    }
+
+    private static boolean validProjection(Map<String, String> projection) {
+        return projection != null && !projection.isEmpty() && projection.size() <= 24
+                && projection.entrySet().stream().allMatch(entry -> Checks.name(entry.getKey())
+                && entry.getValue() != null && POINTER.matcher(entry.getValue()).matches());
     }
 
     record CheckedOperation(Definition definition, URI origin, InetAddress address, String fingerprint, Ref connection) {
@@ -224,7 +237,8 @@ public class OperationCatalog {
         Definition stable = new Definition(definition.key(), definition.title(), new TreeSet<>(definition.tenants()),
                 definition.origin(), definition.pinnedIpv4(), definition.allowPrivate(), definition.path(),
                 definition.query(), definition.output(), definition.assertionKeyEnv(), definition.credentialEnv(),
-                definition.timeoutMs(), definition.fixture(), definition.mode(), definition.body(), definition.assetQuery());
+                definition.timeoutMs(), definition.fixture(), definition.mode(), definition.body(), definition.assetQuery(),
+                definition.rowOutput());
         return json.hash(stable);
     }
 

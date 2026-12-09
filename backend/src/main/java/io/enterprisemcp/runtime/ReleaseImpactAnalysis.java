@@ -128,9 +128,9 @@ public final class ReleaseImpactAnalysis {
             } else if (!required && nextRequired) {
                 findings.add(new Finding(Severity.REVIEW, Reason.OUTPUT_REQUIRED, field));
             }
-            if (!Contracts.includesScalarValues(entry.getValue(), next)) {
+            if (!Contracts.includesOutputValues(entry.getValue(), next)) {
                 findings.add(new Finding(Severity.BREAKING, Reason.OUTPUT_WIDENED, field));
-            } else if (!Contracts.includesScalarValues(next, entry.getValue())) {
+            } else if (!Contracts.includesOutputValues(next, entry.getValue())) {
                 findings.add(new Finding(Severity.REVIEW, Reason.OUTPUT_NARROWED, field));
             }
         });

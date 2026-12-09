@@ -44,6 +44,29 @@ class ContractsTest {
     }
 
     @Test
+    void closedRowArraysAreBoundedAndOnlyAvailableToOutputContracts() throws Exception {
+        var schema = mapper.readTree("""
+                {"type":"object","properties":{"issues":{"type":"array","maxItems":1,
+                  "items":{"type":"object","properties":{"key":{"type":"string"}},
+                    "required":["key"],"additionalProperties":false}}},
+                 "required":["issues"],"additionalProperties":false}
+                """);
+        Contracts.checkOutput(schema, "outputSchema");
+        assertThatThrownBy(() -> Contracts.check(schema, "inputSchema")).isInstanceOf(Problem.class);
+        assertThat(Contracts.conformsOutput(schema, mapper.readTree("{\"issues\":[{\"key\":\"PLAT-42\"}]}"))).isTrue();
+        for (String value : List.of("{\"issues\":[{}]}", "{\"issues\":[{\"key\":\"PLAT-42\",\"private\":true}]}",
+                "{\"issues\":[{\"key\":\"PLAT-42\"},{\"key\":\"PLAT-43\"}]}")) {
+            assertThat(Contracts.conformsOutput(schema, mapper.readTree(value))).isFalse();
+        }
+        var extended = (ObjectNode) schema.deepCopy();
+        ((ObjectNode) extended.at("/properties/issues")).put("maxItems", 11);
+        assertThatThrownBy(() -> Contracts.checkOutput(extended, "outputSchema")).isInstanceOf(Problem.class);
+        ((ObjectNode) extended.at("/properties/issues")).put("maxItems", 2);
+        assertThat(Contracts.includesOutputValues(extended.at("/properties/issues"), schema.at("/properties/issues"))).isTrue();
+        assertThat(Contracts.includesOutputValues(schema.at("/properties/issues"), extended.at("/properties/issues"))).isFalse();
+    }
+
+    @Test
     void releaseComparisonUsesScalarContainmentForEnumsTypesAndBounds() throws Exception {
         var limitedIntegers = mapper.readTree("{\"type\":\"integer\",\"minimum\":0,\"maximum\":100}");
         var numbers = mapper.readTree("{\"type\":\"number\"}");

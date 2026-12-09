@@ -188,10 +188,20 @@ public class CapabilityContracts {
     }
 
     private void validateOutput(JsonNode schema, Operation operation) {
-        Contracts.check(schema, "outputSchema");
+        Contracts.checkOutput(schema, "outputSchema");
         JsonNode fields = schema.get("properties");
-        fields.fieldNames().forEachRemaining(field -> Checks.demand(operation.definition().output().containsKey(field),
-                "An output property is outside the operation's allowlist."));
+        for (var field : fields.properties()) {
+            Checks.demand(operation.definition().output().containsKey(field.getKey()),
+                    "An output property is outside the operation's allowlist.");
+            var rowFields = operation.definition().rowFields(field.getKey());
+            if ("array".equals(field.getValue().path("type").textValue())) {
+                Checks.demand(!rowFields.isEmpty() && field.getValue().path("items").path("properties").properties().stream()
+                        .allMatch(item -> rowFields.containsKey(item.getKey())),
+                        "An output array requires an allowlist for its item properties.");
+            } else {
+                Checks.demand(rowFields.isEmpty(), "An operation row output requires an array schema.");
+            }
+        }
         Checks.demand("string".equals(fields.path("asset_id").path("type").textValue()) && Contracts.required(schema, "asset_id"),
                 "Operation output requires a string asset_id.");
     }

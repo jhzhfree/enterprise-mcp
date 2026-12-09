@@ -15,11 +15,20 @@ public final class Contracts {
     private static final Set<String> BASIC = Set.of("type", "description", "enum", "default");
     private static final Set<String> STRING = Set.of("minLength", "maxLength");
     private static final Set<String> NUMBER = Set.of("minimum", "maximum");
+    private static final Set<String> ARRAY = Set.of("type", "items", "maxItems", "description");
     private static final BigDecimal BOUND = new BigDecimal("1000000000000");
 
     private Contracts() {}
 
     public static void check(JsonNode schema, String label) {
+        checkObject(schema, label, false);
+    }
+
+    static void checkOutput(JsonNode schema, String label) {
+        checkObject(schema, label, true);
+    }
+
+    private static void checkObject(JsonNode schema, String label, boolean allowArrays) {
         Checks.demand(schema != null && schema.isObject() && "object".equals(schema.path("type").textValue())
                 && schema.path("properties").isObject() && schema.path("properties").size() <= 24
                 && schema.path("additionalProperties").isBoolean() && !schema.path("additionalProperties").booleanValue(),
@@ -29,7 +38,12 @@ public final class Contracts {
         JsonNode properties = schema.get("properties");
         properties.properties().forEach(field -> {
             Checks.demand(Checks.name(field.getKey()), label + " contains an invalid property name.");
-            checkScalar(field.getValue(), label);
+            JsonNode value = field.getValue();
+            if (allowArrays && "array".equals(value.path("type").textValue())) {
+                checkRows(value, label);
+            } else {
+                checkScalar(value, label);
+            }
         });
         if (schema.has("required")) {
             JsonNode required = schema.get("required");
@@ -40,6 +54,16 @@ public final class Contracts {
         }
     }
 
+    private static void checkRows(JsonNode schema, String label) {
+        schema.fieldNames().forEachRemaining(field -> Checks.demand(ARRAY.contains(field),
+                label + " contains an unsupported array keyword."));
+        JsonNode max = schema.path("maxItems");
+        Checks.demand(max.isIntegralNumber() && max.canConvertToInt() && max.intValue() >= 1 && max.intValue() <= 10,
+                label + " arrays require a maxItems from 1 to 10.");
+        checkDescription(schema, label);
+        check(schema.get("items"), label + " array items");
+    }
+
     private static void checkScalar(JsonNode schema, String label) {
         String type = schema.path("type").asText("");
         Checks.demand(schema.isObject() && Set.of("string", "boolean", "number", "integer").contains(type),
@@ -47,8 +71,7 @@ public final class Contracts {
         Set<String> constraints = "string".equals(type) ? STRING : "boolean".equals(type) ? Set.of() : NUMBER;
         schema.fieldNames().forEachRemaining(field -> Checks.demand(BASIC.contains(field) || constraints.contains(field),
                 label + " contains an unsupported property keyword."));
-        Checks.demand(!schema.has("description") || (schema.get("description").isTextual()
-                && schema.get("description").textValue().length() <= 400), label + " has an invalid property description.");
+        checkDescription(schema, label);
         if ("string".equals(type)) {
             int min = length(schema, "minLength", 0);
             int max = length(schema, "maxLength", 256);
@@ -66,6 +89,11 @@ public final class Contracts {
                     label + " has a repeated or invalid enum value."));
         }
         Checks.demand(!schema.has("default") || conformsScalar(schema, schema.get("default")), label + " has an invalid default.");
+    }
+
+    private static void checkDescription(JsonNode schema, String label) {
+        Checks.demand(!schema.has("description") || (schema.get("description").isTextual()
+                && schema.get("description").textValue().length() <= 400), label + " has an invalid property description.");
     }
 
     private static int length(JsonNode schema, String name, int fallback) {
@@ -131,13 +159,21 @@ public final class Contracts {
     }
 
     public static boolean conforms(JsonNode schema, JsonNode value) {
+        return conformsObject(schema, value, false);
+    }
+
+    static boolean conformsOutput(JsonNode schema, JsonNode value) {
+        return conformsObject(schema, value, true);
+    }
+
+    private static boolean conformsObject(JsonNode schema, JsonNode value, boolean allowArrays) {
         if (value == null || !value.isObject()) {
             return false;
         }
         JsonNode properties = schema.get("properties");
         for (var field : value.properties()) {
             JsonNode definition = properties.get(field.getKey());
-            if (definition == null || !conformsScalar(definition, field.getValue())) {
+            if (definition == null || !conformsField(definition, field.getValue(), allowArrays)) {
                 return false;
             }
         }
@@ -145,6 +181,19 @@ public final class Contracts {
             if (!value.has(required.textValue())) {
                 return false;
             }
+        }
+        return true;
+    }
+
+    private static boolean conformsField(JsonNode schema, JsonNode value, boolean allowArrays) {
+        if (!allowArrays || !"array".equals(schema.path("type").textValue())) {
+            return conformsScalar(schema, value);
+        }
+        if (!value.isArray() || value.size() > schema.path("maxItems").intValue()) {
+            return false;
+        }
+        for (JsonNode row : value) {
+            if (!conforms(schema.get("items"), row)) return false;
         }
         return true;
     }
@@ -187,6 +236,25 @@ public final class Contracts {
         }
         return bound(accepting, "minimum", BOUND.negate()).compareTo(bound(offered, "minimum", BOUND.negate())) <= 0
                 && bound(accepting, "maximum", BOUND).compareTo(bound(offered, "maximum", BOUND)) >= 0;
+    }
+
+    static boolean includesOutputValues(JsonNode accepting, JsonNode offered) {
+        boolean acceptsRows = "array".equals(accepting.path("type").textValue());
+        boolean offersRows = "array".equals(offered.path("type").textValue());
+        if (!acceptsRows && !offersRows) return includesScalarValues(accepting, offered);
+        if (!(acceptsRows && offersRows) || accepting.path("maxItems").intValue() < offered.path("maxItems").intValue()) {
+            return false;
+        }
+        JsonNode acceptingRow = accepting.path("items");
+        JsonNode offeredRow = offered.path("items");
+        for (JsonNode field : acceptingRow.path("required")) {
+            if (!required(offeredRow, field.textValue())) return false;
+        }
+        for (var field : offeredRow.path("properties").properties()) {
+            JsonNode accepted = acceptingRow.path("properties").get(field.getKey());
+            if (accepted == null || !includesScalarValues(accepted, field.getValue())) return false;
+        }
+        return true;
     }
 
     static boolean required(JsonNode schema, String field) {

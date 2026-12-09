@@ -14,6 +14,8 @@ PROJECT = "PLAT"
 ISSUE = "PLAT-42"
 OPERATION = "jira_issue_read"
 TARGET = "/jira/projects/PLAT/issue?issueKey=PLAT-42"
+RECENT = "/jira/projects/PLAT/recent-issues"
+LIST_OPERATION = "jira_issue_list"
 GATEWAY_TOKEN = "fixture-adapter-bearer"
 PAT = "fixture-jira-pat"
 
@@ -82,6 +84,44 @@ class JiraAdapterTest(unittest.TestCase):
             with self.subTest(payload=payload):
                 self.reply(json.dumps(payload).encode())
                 self.assertEqual(self.read(), (404, {"code": "ASSET_UNAVAILABLE"}))
+
+    def test_recent_issues_use_a_fixed_project_search_and_bounded_fields(self):
+        self.reply(json.dumps({"startAt": 0, "total": 12, "issues": [self.issue()]}).encode())
+        status, result = self.read(RECENT, assertion=token(asset=PROJECT, audience=LIST_OPERATION))
+        self.assertEqual(status, 200)
+        self.assertEqual(result, {"projectKey": PROJECT, "hasMore": True, "issues": [
+            {"projectKey": PROJECT, "issueKey": ISSUE, "summary": "Prepare documentation",
+             "status": "Open", "issueType": "Task"},
+        ]})
+        request = self.jira._opener.open.call_args.args[0]
+        self.assertEqual(urlsplit(request.full_url).path, "/tracker/rest/api/2/search")
+        self.assertEqual(parse_qs(urlsplit(request.full_url).query), {
+            "jql": ['project = "PLAT" ORDER BY updated DESC, key ASC'],
+            "fields": ["project,summary,status,issuetype"], "startAt": ["0"], "maxResults": ["10"],
+        })
+
+    def test_recent_issues_reject_unapproved_inputs_and_wrong_project_results(self):
+        assertion = token(asset=PROJECT, audience=LIST_OPERATION)
+        self.assertEqual(self.read(RECENT + "?jql=project%3DFIN", assertion=assertion)[0], 400)
+        self.assertEqual(self.read(RECENT, assertion=token(asset="FIN", audience=LIST_OPERATION))[0], 404)
+        self.assertEqual(self.read(RECENT)[0], 404)
+        self.jira._opener.open.assert_not_called()
+        for issues in ([self.issue(project="FIN")], [self.issue(key="FIN-42")], [self.issue()] * 2,
+                       [self.issue()] * 11):
+            with self.subTest(size=len(issues)):
+                self.reply(json.dumps({"startAt": 0, "total": len(issues), "issues": issues}).encode())
+                self.assertEqual(self.read(RECENT, assertion=assertion), (502, {"code": "ADAPTER_UNAVAILABLE"}))
+        self.reply(b'{"startAt":0,"total":0,"issues":[]}')
+        self.assertEqual(self.read(RECENT, assertion=assertion), (200, {
+            "projectKey": PROJECT, "issues": [], "hasMore": False,
+        }))
+
+    def test_single_issue_catalog_still_loads_without_search_operation(self):
+        self.catalog["operations"] = [item for item in self.catalog["operations"] if item["key"] == OPERATION]
+        self.adapter = build_adapter(self.catalog, self.jira, secrets=self.secrets)
+        self.reply(json.dumps(self.issue()).encode())
+        self.assertEqual(self.read()[0], 200)
+        self.assertEqual(self.read(RECENT, assertion=token(asset=PROJECT, audience=LIST_OPERATION))[0], 404)
 
     def test_vendor_failures_are_mapped_without_leaking_response_bytes(self):
         for upstream, expected in ((403, 404), (404, 404), (401, 502), (302, 502), (429, 502), (503, 502)):

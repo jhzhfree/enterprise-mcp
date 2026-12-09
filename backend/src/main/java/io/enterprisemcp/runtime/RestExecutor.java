@@ -2,6 +2,7 @@ package io.enterprisemcp.runtime;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.enterprisemcp.config.JsonSupport;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.Actor;
@@ -161,23 +162,49 @@ public class RestExecutor {
         if (raw == null || !raw.isObject()) {
             throw upstream("INVALID_UPSTREAM_RESULT");
         }
-        outputSchema.path("properties").fieldNames().forEachRemaining(field -> {
+        for (var entry : outputSchema.path("properties").properties()) {
+            String field = entry.getKey();
             String pointer = operation.definition().output().get(field);
             if (pointer == null) {
                 throw upstream("INVALID_UPSTREAM_RESULT");
             }
             JsonNode value = raw.at(pointer);
-            if (value.isTextual() || value.isNumber() || value.isBoolean()) {
-                result.set(field, value);
-            } else if (!value.isMissingNode()) {
-                throw upstream("INVALID_UPSTREAM_RESULT");
+            if (!value.isMissingNode() && "array".equals(entry.getValue().path("type").textValue())) {
+                projectRows(result, field, value, entry.getValue(), operation.definition().rowFields(field));
+            } else {
+                projectScalar(result, field, value);
             }
-        });
-        if (!asset.equals(result.path("asset_id").textValue()) || !Contracts.conforms(outputSchema, result)
+        }
+        if (!asset.equals(result.path("asset_id").textValue()) || !Contracts.conformsOutput(outputSchema, result)
                 || json.write(result).length() > 8192) {
             throw upstream("INVALID_UPSTREAM_RESULT");
         }
         return result;
+    }
+
+    private static void projectRows(ObjectNode result, String field, JsonNode value, JsonNode schema,
+                                    Map<String, String> mapping) {
+        if (!value.isArray() || value.size() > schema.path("maxItems").intValue() || mapping.isEmpty()) {
+            throw upstream("INVALID_UPSTREAM_RESULT");
+        }
+        var rows = result.putArray(field);
+        for (JsonNode item : value) {
+            if (!item.isObject()) throw upstream("INVALID_UPSTREAM_RESULT");
+            var row = rows.addObject();
+            schema.path("items").path("properties").fieldNames().forEachRemaining(name -> {
+                String pointer = mapping.get(name);
+                if (pointer == null) throw upstream("INVALID_UPSTREAM_RESULT");
+                projectScalar(row, name, item.at(pointer));
+            });
+        }
+    }
+
+    private static void projectScalar(ObjectNode output, String field, JsonNode value) {
+        if (value.isTextual() || value.isNumber() || value.isBoolean()) {
+            output.set(field, value);
+        } else if (!value.isMissingNode()) {
+            throw upstream("INVALID_UPSTREAM_RESULT");
+        }
     }
 
     private CloseableHttpClient createClient(Operation operation) {
