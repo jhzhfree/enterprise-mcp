@@ -70,7 +70,7 @@ docker compose --env-file .local/database.env stop database
 
 部署者用实际 HTTPS 域名、批准的目标地址及虚拟样例替换示例值。IPv4 地址由客户端固定使用，而 TLS 仍验证登记域名。客户端不依赖运行时 DNS 解析，内网地址还须显式开启 `allowPrivate` 并经基础设施出站 ACL 核准。拒绝 loopback、链路本地、组播等地址。使用本地测试时由内置模拟目录提供受控 loopback 操作。
 
-`path` 可用一个 `{asset}` 段接收 `asset_id`，也可用固定路径和 `assetQuery` 将授权后的资产编号写入指定查询参数。其他查询参数由可信目录映射。输出使用逐字段 JSON Pointer 投影标量结果。接口返回与请求一致的资产编号及经授权的数据。变更登记定义会改变指纹，受影响的活动能力将停止发现和调用直至发布新版本。[查询型登记示例](examples/inventory-query.connectors.json)
+`path` 可用一个 `{asset}` 段接收 `asset_id`，也可用固定路径和 `assetQuery` 将授权后的资产编号写入指定查询参数。其他查询参数由可信目录映射。`output` 使用逐字段 JSON Pointer 投影结果，只读列表的行字段通过 `rowOutput` 指定相对路径。接口返回与请求一致的资产编号及经授权的数据。变更登记定义会改变指纹，受影响的活动能力将停止发现和调用直至发布新版本。[查询型登记示例](examples/inventory-query.connectors.json) · [列表登记示例](examples/jira-read.connectors.json)
 
 `assertionKeyEnv` 绑定同下游共享的 base64url 32 字节密钥，`credentialEnv` 可选并绑定独立服务凭证。请求的 `X-EMP-Assertion` 为 `base64url(JSON).base64url(HMAC-SHA256)`。签名输入为 ASCII/UTF-8 字符串 `upstream:` 加第一个段，JSON 字段为 `tenant,subject,audience,asset,issuedAt,expiresAt`。时间单位是 Unix 秒，有效期 15 秒，`audience` 是登记操作 key。下游须核对 MAC、时间、操作、资产与主体数据范围。审批写入额外核对 `operationId` 与 `Idempotency-Key` 的一致性及 `bodySha256` 与 POST 原文的一致性，并由下游持久化去重记录。`body` 的外部字段名保留原大小写，可映射 `amountMinor` 等厂商字段。 [适配器接入指南](integration.md#内嵌处理器与独立适配器) · [生产写入约定](production.md#受控业务写入)
 
