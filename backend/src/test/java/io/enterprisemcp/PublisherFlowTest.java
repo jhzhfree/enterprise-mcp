@@ -174,6 +174,49 @@ class PublisherFlowTest {
     }
 
     @Test
+    void workloadRegistrationDirectoryScopesListingAndRemovalToTheAgentAndTenant() throws Exception {
+        String subject = agent(author).slug();
+        String other = agent(author).slug();
+        String issuer = OAuthFixture.ISSUER;
+        String client = "octop-" + UUID.randomUUID();
+        String secondClient = "octop-" + UUID.randomUUID();
+        String path = "/subjects/" + subject + "/managed-workloads";
+        identities.bind("acme", subject, issuer, "static-identity");
+        identities.bindManagedWorkload("acme", subject, issuer, client);
+        identities.bindManagedWorkload("acme", subject, issuer, secondClient);
+
+        var first = data(author, "GET", path + "?limit=1", null, 200);
+        String cursor = first.path("nextCursor").asText();
+        var second = data(author, "GET", path + "?limit=1&after=" + cursor, null, 200);
+        assertThat(first.path("items")).hasSize(1);
+        assertThat(second.path("items")).hasSize(1);
+        assertThat(second.path("nextCursor").isNull()).isTrue();
+        assertThat(List.of(first.at("/items/0/clientId").asText(), second.at("/items/0/clientId").asText()))
+                .containsExactlyInAnyOrder(client, secondClient);
+        assertThat(first.at("/items/0/issuer").asText()).isEqualTo(issuer);
+        String removedClient = first.at("/items/0/clientId").asText();
+        assertThat(first.at("/items/0/id").asText()).isEqualTo(cursor);
+        identities.bindManagedWorkload("acme", subject, issuer, removedClient);
+        assertThat(data(author, "GET", path + "?limit=1", null, 200)).isEqualTo(first);
+
+        data(novaAuthor, "POST", "/subjects", Map.of("slug", subject, "name", "Other tenant"), 201);
+        assertThat(data(novaAuthor, "GET", path, null, 200).path("items")).isEmpty();
+        request(port, reviewer, "GET", API + path, null, 403);
+        request(port, reviewer, "DELETE", API + path + "/" + cursor, null, 403);
+        request(port, novaAuthor, "DELETE", API + path + "/" + cursor, null, 404);
+        request(port, author, "DELETE", API + "/subjects/" + other + "/managed-workloads/" + cursor, null, 404);
+        request(port, author, "DELETE", API + path + "/" + cursor, null, 204);
+        assertThat(identities.actor("acme", issuer, removedClient)).isNull();
+        assertThat(identities.actor("acme", issuer, "static-identity")).isNotNull();
+
+        identities.bindManagedWorkload("acme", subject, issuer, removedClient);
+        request(port, author, "DELETE", API + path + "/" + cursor, null, 404);
+        assertThat(identities.actor("acme", issuer, removedClient)).isNotNull();
+        var events = data(auditor, "GET", "/audit?action=WORKLOAD_UNBIND&target=" + subject, null, 200);
+        assertThat(events.path("items")).hasSize(1);
+    }
+
+    @Test
     void previewsRegisteredOpenApiToolThenUsesTheUsualReleaseFlow() throws Exception {
         String service = slug("import-preview");
         String route = MANAGE + service;

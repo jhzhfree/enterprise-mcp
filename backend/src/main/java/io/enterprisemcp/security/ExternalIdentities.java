@@ -10,6 +10,8 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -17,6 +19,8 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public class ExternalIdentities {
+    public record WorkloadRegistration(String id, String issuer, String clientId) {}
+
     private final JdbcTemplate jdbc;
 
     public ExternalIdentities(JdbcTemplate jdbc) {
@@ -51,12 +55,35 @@ public class ExternalIdentities {
     public void bindManagedWorkload(String tenant, String slug, String issuer, String clientId) {
         var identity = identity(issuer, clientId);
         jdbc.update("""
-                INSERT INTO emp_external_identity(tenant,identity_hash,subject,managed_workload) VALUES(?,?,?,TRUE)
-                ON DUPLICATE KEY UPDATE managed_workload=IF(subject=?,TRUE,managed_workload)
-                """, tenant, identity, slug, slug);
+                INSERT INTO emp_external_identity
+                    (tenant,identity_hash,subject,managed_workload,registration_id,managed_issuer,managed_client_id)
+                VALUES(?,?,?,TRUE,?,?,?) AS incoming
+                ON DUPLICATE KEY UPDATE
+                    managed_workload=IF(emp_external_identity.subject=incoming.subject,TRUE,emp_external_identity.managed_workload),
+                    registration_id=IF(emp_external_identity.subject=incoming.subject,
+                        COALESCE(emp_external_identity.registration_id,incoming.registration_id),emp_external_identity.registration_id),
+                    managed_issuer=IF(emp_external_identity.subject=incoming.subject,incoming.managed_issuer,emp_external_identity.managed_issuer),
+                    managed_client_id=IF(emp_external_identity.subject=incoming.subject,incoming.managed_client_id,emp_external_identity.managed_client_id)
+                """, tenant, identity, slug, UUID.randomUUID().toString().replace("-", ""), issuer, clientId);
         if (!slug.equals(boundSubject(tenant, identity))) {
             throw Problem.conflict("This workload identity is already bound to a different Agent.");
         }
+    }
+
+    public List<WorkloadRegistration> workloadRegistrations(String tenant, String slug, String after, int limit) {
+        return jdbc.query("""
+                SELECT registration_id,managed_issuer,managed_client_id FROM emp_external_identity
+                WHERE tenant=? AND subject=? AND registration_id>? AND managed_workload
+                ORDER BY registration_id LIMIT ?
+                """, (rs, row) -> new WorkloadRegistration(rs.getString("registration_id"),
+                        rs.getString("managed_issuer"), rs.getString("managed_client_id")), tenant, slug, after, limit);
+    }
+
+    public boolean unbindWorkload(String tenant, String slug, String id) {
+        return jdbc.update("""
+                DELETE FROM emp_external_identity
+                WHERE tenant=? AND subject=? AND registration_id=? AND managed_workload
+                """, tenant, slug, id) == 1;
     }
 
     public void bootstrap(String tenant, String slug, String issuer, String externalSubject) {

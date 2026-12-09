@@ -11,6 +11,7 @@ import io.enterprisemcp.runtime.BusinessConnections;
 import io.enterprisemcp.runtime.EmployeeAccounts;
 import io.enterprisemcp.runtime.OpenApiDrafts;
 import io.enterprisemcp.runtime.OperationCatalog;
+import io.enterprisemcp.security.ExternalIdentities.WorkloadRegistration;
 import io.enterprisemcp.security.RequestGuard;
 import io.enterprisemcp.security.OAuthAuthorities;
 import io.enterprisemcp.store.PublisherStore;
@@ -283,11 +284,27 @@ public class AdminController {
                 Boolean.TRUE.equals(form.managedWorkload()));
     }
 
+    @GetMapping("/subjects/{slug}/managed-workloads")
+    Envelope workloadRegistrations(HttpServletRequest request, @PathVariable String slug,
+                                    @RequestParam(defaultValue = "") String after,
+                                    @RequestParam(defaultValue = "50") int limit) {
+        cursor(after, AdminController::recordId);
+        var rows = admin.workloadRegistrations(context(request), slug, after, count(limit) + 1);
+        return answer(request, page(rows, limit, WorkloadRegistration::id));
+    }
+
+    @DeleteMapping("/subjects/{slug}/managed-workloads/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void unbindWorkload(HttpServletRequest request, @PathVariable String slug, @PathVariable String id) {
+        Checks.demand(recordId(id), "Invalid workload registration ID.");
+        admin.unbindWorkload(context(request), slug, id);
+    }
+
     @GetMapping("/subjects/{slug}/api-keys")
     Envelope keys(HttpServletRequest request, @PathVariable String slug, @RequestParam(defaultValue = "") String after,
                   @RequestParam(defaultValue = "50") int limit) {
         actor(request).require(Role.AUTHOR);
-        cursor(after, value -> value.matches("[0-9a-f]{32}"));
+        cursor(after, AdminController::recordId);
         if (store.subject(tenant(request), slug).role() != Role.AGENT) {
             throw Problem.missing();
         }
@@ -349,6 +366,10 @@ public class AdminController {
 
     private static void cursor(String value, java.util.function.Predicate<String> valid) {
         Checks.demand(value.isEmpty() || valid.test(value), "Invalid management cursor.");
+    }
+
+    private static boolean recordId(String value) {
+        return value.matches("[0-9a-f]{32}");
     }
 
     static Envelope answer(HttpServletRequest request, Object data) {

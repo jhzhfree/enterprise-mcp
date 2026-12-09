@@ -7,6 +7,7 @@ import Modal from '../components/Modal.vue'
 
 const props = defineProps<{ api: Api; canWrite: boolean }>()
 type BindingIssuer = { issuer: string; allowManagedWorkloads: boolean }
+type WorkloadRegistration = { id: string; issuer: string | null; clientId: string | null }
 const subjects = ref<Subject[]>([])
 const next = ref<string | null>(null)
 const error = ref('')
@@ -31,6 +32,9 @@ const allowsManagedWorkloads = computed(() => issuers.value.some(
 ))
 const statusReason = ref('')
 const identityNotice = ref('')
+const workloadRegistrations = ref<WorkloadRegistration[]>([])
+const nextRegistration = ref<string | null>(null)
+const pendingUnbind = ref<WorkloadRegistration>()
 
 async function load(append = false) {
   error.value = ''
@@ -67,11 +71,19 @@ async function create() {
 }
 
 const credentialPath = () => '/subjects/' + encodeURIComponent(activeSubject.value!.slug) + '/api-keys'
+const registrationPath = () => '/subjects/' + encodeURIComponent(activeSubject.value!.slug) + '/managed-workloads'
 
 async function loadKeys(append = false) {
   const data = await props.api<Page<KeyInfo>>(credentialPath() + (append && nextKey.value ? '?after=' + nextKey.value : ''))
   keys.value = [...(append ? keys.value : []), ...data.items]
   nextKey.value = data.nextCursor
+}
+
+async function loadRegistrations(append = false) {
+  const after = append && nextRegistration.value ? '?after=' + nextRegistration.value : ''
+  const data = await props.api<Page<WorkloadRegistration>>(registrationPath() + after)
+  workloadRegistrations.value = [...(append ? workloadRegistrations.value : []), ...data.items]
+  nextRegistration.value = data.nextCursor
 }
 
 async function openIdentity(subject: Subject) {
@@ -83,8 +95,15 @@ async function openIdentity(subject: Subject) {
   managedWorkload.value = false
   statusReason.value = ''
   identityNotice.value = ''
+  workloadRegistrations.value = []
+  nextRegistration.value = null
+  pendingUnbind.value = undefined
   await keyAction(async () => {
-    issuers.value = await props.api<BindingIssuer[]>('/oauth/issuer-profiles')
+    const [profiles] = await Promise.all([
+      props.api<BindingIssuer[]>('/oauth/issuer-profiles'),
+      loadRegistrations(),
+    ])
+    issuers.value = profiles
     issuer.value = issuers.value[0]?.issuer ?? ''
   })
 }
@@ -99,6 +118,19 @@ async function changeIdentity(bind: boolean) {
     identityNotice.value = managed ? '已登记 Octop 工作负载。请在服务的访问授权中设置所需能力和资源范围。'
       : bind ? '已绑定外部身份。' : '外部身份已解除绑定。'
     externalSubject.value = ''
+    pendingUnbind.value = undefined
+    if (managed || !bind) await loadRegistrations()
+  })
+}
+
+async function unbindWorkload() {
+  const registration = pendingUnbind.value
+  if (!registration) return
+  await keyAction(async () => {
+    await props.api(registrationPath() + '/' + registration.id, 'DELETE')
+    pendingUnbind.value = undefined
+    identityNotice.value = '已解除 Octop 工作负载绑定。'
+    await loadRegistrations()
   })
 }
 
@@ -259,6 +291,31 @@ onMounted(() => load())
           <button class="primary" :disabled="busy || !externalSubject">绑定身份</button>
         </div>
       </form>
+      <section class="form-stack" aria-label="已登记的 Octop 工作负载">
+        <h3>已登记的 Octop 工作负载</h3>
+        <p v-if="!workloadRegistrations.length && !busy" class="inline-empty">此 Agent 暂无托管登记。</p>
+        <ul v-if="workloadRegistrations.length" class="compact-list keys-list">
+          <li v-for="registration in workloadRegistrations" :key="registration.id">
+            <div>
+              <code v-if="registration.clientId">{{ registration.clientId }}</code>
+              <span v-else>升级前登记 <code>{{ registration.id }}</code></span>
+              <small v-if="registration.issuer" class="block muted"><code>{{ registration.issuer }}</code></small>
+            </div>
+            <button type="button" class="danger-text" :disabled="busy"
+              @click="pendingUnbind = registration">解除登记</button>
+          </li>
+        </ul>
+        <button v-if="nextRegistration" type="button" class="secondary fit" :disabled="busy"
+          @click="keyAction(() => loadRegistrations(true))">加载更多登记</button>
+        <div v-if="pendingUnbind" class="form-stack">
+          <p role="status" class="error">确认解除 <code>{{ pendingUnbind.clientId ?? pendingUnbind.id }}</code>
+            的绑定？该工作负载后续将无法使用此 Agent 访问服务。</p>
+          <div class="form-actions">
+            <button type="button" class="secondary" :disabled="busy" @click="pendingUnbind = undefined">取消</button>
+            <button type="button" class="danger" :disabled="busy" @click="unbindWorkload">确认解除登记</button>
+          </div>
+        </div>
+      </section>
       <p v-if="identityNotice" class="success" role="status">{{ identityNotice }}</p>
       <p v-if="modalError" class="error" role="alert">{{ modalError }}</p>
     </div>

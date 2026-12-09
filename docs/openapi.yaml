@@ -1655,6 +1655,76 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/IdentityChange'
+  /subjects/{slug}/managed-workloads:
+    get:
+      summary: 分页查看 Agent 的 Octop 工作负载登记
+      description: 仅配置开发者可查看本租户的 Agent 登记。
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: after
+        in: query
+        description: 使用上一页返回的 nextCursor。
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    type: object
+                    required: [items, nextCursor]
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/WorkloadRegistration'
+                      nextCursor:
+                        type: [string, 'null']
+                  requestId:
+                    type: string
+                    format: uuid
+        default:
+          $ref: '#/components/responses/Problem'
+  /subjects/{slug}/managed-workloads/{id}:
+    delete:
+      summary: 按登记编号解除 Octop 工作负载绑定
+      description: 配置开发者。解除登记后，原绑定的令牌后续无法认证。
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z][a-z0-9-]{2,62}$
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+      responses:
+        '204':
+          description: 成功
+        default:
+          $ref: '#/components/responses/Problem'
   /write-queue:
     get:
       summary: 分页查询跨服务审批队列
@@ -3373,6 +3443,19 @@ components:
       - issuer
       - externalSubject
       - bind
+    WorkloadRegistration:
+      type: object
+      required: [id, issuer, clientId]
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+        issuer:
+          type: [string, 'null']
+          description: 登记签发方。升级前的登记补录前为空。
+        clientId:
+          type: [string, 'null']
+          description: Octop 客户端 ID。升级前的登记补录前为空。
     WriteRequest:
       type: object
       properties:

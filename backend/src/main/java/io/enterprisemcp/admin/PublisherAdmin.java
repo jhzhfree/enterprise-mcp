@@ -14,6 +14,7 @@ import io.enterprisemcp.runtime.CapabilityContracts;
 import io.enterprisemcp.runtime.ReleaseImpactAnalysis;
 import io.enterprisemcp.security.Credentials;
 import io.enterprisemcp.security.ExternalIdentities;
+import io.enterprisemcp.security.ExternalIdentities.WorkloadRegistration;
 import io.enterprisemcp.security.OAuthAuthorities;
 import io.enterprisemcp.store.PublisherStore;
 import java.time.Instant;
@@ -287,6 +288,25 @@ public class PublisherAdmin {
         }
         String action = bind ? "IDENTITY_BIND" : "IDENTITY_UNBIND";
         log(request, null, null, bind && managedWorkload ? "WORKLOAD_ADMIT" : action, slug, "OK");
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkloadRegistration> workloadRegistrations(RequestContext request, String slug, String after, int limit) {
+        request.actor().require(Role.AUTHOR);
+        String tenant = request.actor().tenant();
+        requireAgent(tenant, slug);
+        return externalIdentities.workloadRegistrations(tenant, slug, after, limit);
+    }
+
+    @Transactional
+    public void unbindWorkload(RequestContext request, String slug, String id) {
+        request.actor().require(Role.AUTHOR);
+        String tenant = request.actor().tenant();
+        requireAgent(tenant, slug);
+        if (!externalIdentities.unbindWorkload(tenant, slug, id)) {
+            throw Problem.missing();
+        }
+        log(request, null, null, "WORKLOAD_UNBIND", slug, "OK");
     }
 
     @Transactional
