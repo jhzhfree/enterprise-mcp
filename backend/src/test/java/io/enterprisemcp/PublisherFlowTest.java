@@ -158,6 +158,22 @@ class PublisherFlowTest {
     }
 
     @Test
+    void managedWorkloadRegistrationRequiresAnOptedInIssuer() throws Exception {
+        String profiles = "/oauth/issuer-profiles";
+        request(port, null, "GET", API + profiles, null, 401);
+        assertThat(data(author, "GET", profiles, null, 200)).isEqualTo(mapper.valueToTree(List.of(
+                Map.of("issuer", OAuthFixture.ISSUER, "allowManagedWorkloads", false),
+                Map.of("issuer", OAuthFixture.DPOP_ISSUER, "allowManagedWorkloads", false))));
+        assertThat(data(novaAuthor, "GET", profiles, null, 200)).isEmpty();
+        String subject = agent(author).slug();
+        String client = "octop-76a5df4a-1dad-4ae5-98ff-fd2f94ef3812";
+        request(port, author, "PUT", API + "/subjects/" + subject + "/external-identity",
+                Map.of("issuer", OAuthFixture.ISSUER, "externalSubject", client,
+                        "bind", true, "managedWorkload", true), 422);
+        assertThat(identities.actor("acme", OAuthFixture.ISSUER, client)).isNull();
+    }
+
+    @Test
     void previewsRegisteredOpenApiToolThenUsesTheUsualReleaseFlow() throws Exception {
         String service = slug("import-preview");
         String route = MANAGE + service;

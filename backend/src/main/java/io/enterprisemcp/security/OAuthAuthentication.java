@@ -67,6 +67,14 @@ public class OAuthAuthentication {
                 throw invalidToken();
             }
             checkClaims(claims, authority, route);
+            String clientId = claims.getStringClaim("client_id");
+            boolean workloadSubject = claims.getSubject().equals(clientId);
+            boolean managed = !authority.allowedClient(clientId);
+            if (managed && (route == null || !workloadSubject || !authority.managesWorkload(clientId)
+                    || !"workload".equals(claims.getStringClaim("subject_type")))) {
+                throw invalidToken();
+            }
+            checkScope(claims, route);
             Object confirmation = claims.getClaim("cnf");
             if (authority.requiresProof() || confirmation != null || dpop || proof != null) {
                 if (!dpop || !(confirmation instanceof Map<?, ?> cnf) || !(cnf.get("jkt") instanceof String thumbprint)) {
@@ -74,11 +82,12 @@ public class OAuthAuthentication {
                 }
                 verifyProof(proof, encoded, method, endpoints.url(path), thumbprint);
             }
-            Actor actor = identities.actor(authority.tenant(), authority.issuer(), claims.getSubject());
+            Actor actor = managed ? identities.managedActor(authority.tenant(), authority.issuer(), clientId)
+                    : identities.actor(authority.tenant(), authority.issuer(), claims.getSubject());
             if (actor == null) {
                 throw invalidToken();
             }
-            WorkloadPrincipal workload = claims.getSubject().equals(claims.getStringClaim("client_id"))
+            WorkloadPrincipal workload = workloadSubject
                     ? new WorkloadPrincipal(authority.issuer(), claims.getSubject()) : null;
             String generation = null;
             if (route != null && authority.requiresWorkloadStatus()) {
@@ -86,7 +95,8 @@ public class OAuthAuthentication {
                     throw invalidToken();
                 }
                 var state = authority.workloadState(workload.clientId());
-                if (!state.active() || !state.generation().equals(claims.getStringClaim("workload_generation"))) {
+                if (!state.active() || state.generation() == null
+                        || !state.generation().equals(claims.getStringClaim("workload_generation"))) {
                     throw invalidToken();
                 }
                 generation = state.generation();
@@ -108,10 +118,12 @@ public class OAuthAuthentication {
                 || expires.isAfter(issued.plusSeconds(authority.maxTokenSeconds()))
                 || (claims.getNotBeforeTime() != null && claims.getNotBeforeTime().toInstant().isAfter(now.plusSeconds(CLOCK_SKEW)))
                 || claims.getAudience().size() != 1 || !resource.equals(claims.getAudience().getFirst())
-                || !ExternalIdentities.validSubject(claims.getSubject()) || !ExternalIdentities.validSubject(claims.getJWTID())
-                || !authority.allowedClient(claims.getStringClaim("client_id"))) {
+                || !ExternalIdentities.validSubject(claims.getSubject()) || !ExternalIdentities.validSubject(claims.getJWTID())) {
             throw invalidToken();
         }
+    }
+
+    private void checkScope(JWTClaimsSet claims, McpRoute route) throws ParseException {
         String scope = claims.getStringClaim("scope");
         String required = route == null ? MANAGEMENT_SCOPE : MCP_SCOPE;
         if (scope == null || !Arrays.asList(scope.split(" ")).contains(required)) {

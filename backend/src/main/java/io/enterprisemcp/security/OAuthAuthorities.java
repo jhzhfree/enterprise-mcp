@@ -35,18 +35,25 @@ public class OAuthAuthorities {
     private final Map<String, Authority> authorities;
     private final Clock clock;
     private final ObjectMapper mapper;
+    private final ExternalIdentities identities;
 
     record Definition(String tenant, String issuer, String jwksUri, String jwksFile, boolean requireDpop,
-                      Set<String> clientIds, Integer maxTokenSeconds, String workloadStatusSecretEnv) {}
+                      Set<String> clientIds, Integer maxTokenSeconds, String workloadStatusSecretEnv,
+                      Boolean allowManagedWorkloads) {
+        boolean managesWorkloads() { return Boolean.TRUE.equals(allowManagedWorkloads); }
+    }
     public record IssuerProfile(String issuer, boolean requireDpop) {}
+    public record BindingIssuer(String issuer, boolean allowManagedWorkloads) {}
     public record WorkloadState(boolean active, String generation) {}
 
     private record CachedKeys(Map<String, RSAKey> keys, Instant validUntil) {}
 
     public OAuthAuthorities(ObjectMapper mapper, PublicEndpoints endpoints, Clock clock, Environment environment,
+                            ExternalIdentities identities,
                             @Value("${EMP_OAUTH_CONFIG_FILE:}") String file) {
         this.clock = clock;
         this.mapper = mapper;
+        this.identities = identities;
         if (file.isBlank()) {
             authorities = Map.of();
             return;
@@ -87,6 +94,11 @@ public class OAuthAuthorities {
                 .map(authority -> new IssuerProfile(authority.issuer(), authority.requiresProof())).toList();
     }
 
+    public List<BindingIssuer> bindingIssuers(String tenant) {
+        return issuers(tenant).stream()
+                .map(issuer -> new BindingIssuer(issuer, find(issuer).definition.managesWorkloads())).toList();
+    }
+
     public void requireIssuer(String tenant, String issuer) {
         Authority authority = find(issuer);
         Checks.demand(authority != null && authority.tenant().equals(tenant), "The issuer is unavailable for this tenant.");
@@ -94,13 +106,25 @@ public class OAuthAuthorities {
 
     public WorkloadState workloadState(String tenant, String issuer, String clientId) {
         Authority authority = find(issuer);
-        return authority != null && authority.tenant().equals(tenant) && authority.allowedClient(clientId)
+        return authority != null && authority.tenant().equals(tenant)
+                && (authority.allowedClient(clientId) || (authority.managesWorkload(clientId)
+                        && identities.managedActor(tenant, issuer, clientId) != null))
                 ? authority.workloadState(clientId) : new WorkloadState(false, null);
+    }
+
+    public void requireManagedWorkload(String tenant, String issuer, String clientId) {
+        Authority authority = find(issuer);
+        Checks.demand(authority != null && authority.tenant().equals(tenant) && authority.managesWorkload(clientId),
+                "The issuer or client ID does not support managed Octop workload registration.");
+        WorkloadState state = authority.workloadState(clientId);
+        Checks.demand(state.active() && state.generation() != null, "The Octop workload is not active.");
     }
 
     public WorkloadState workloadRevocationState(String tenant, String issuer, String clientId) {
         Authority authority = find(issuer);
-        if (authority == null || !authority.tenant().equals(tenant) || !authority.allowedClient(clientId)
+        // A persisted employee grant may still need provider revocation after its binding is removed.
+        if (authority == null || !authority.tenant().equals(tenant)
+                || !(authority.allowedClient(clientId) || authority.managesWorkload(clientId))
                 || !authority.requiresWorkloadStatus() || !clientId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,199}")) {
             throw workloadStatusUnavailable();
         }
@@ -111,15 +135,17 @@ public class OAuthAuthorities {
         private final Definition definition;
         private final URI jwksUri;
         private final Path jwksFile;
+        private final Set<String> clientIds;
         private final int maxTokenSeconds;
         private final String workloadStatusSecret;
         private volatile CachedKeys cached;
 
         Authority(Definition definition, Environment environment) {
+            clientIds = definition == null || definition.clientIds() == null ? Set.of() : definition.clientIds();
             if (definition == null || !Checks.slug(definition.tenant()) || definition.issuer() == null
-                    || definition.issuer().length() > 512 || definition.clientIds() == null
-                    || definition.clientIds().isEmpty() || definition.clientIds().size() > 50
-                    || !definition.clientIds().stream().allMatch(id -> id != null && !id.isBlank() && id.length() <= 200)) {
+                    || definition.issuer().length() > 512 || clientIds.size() > 50
+                    || (clientIds.isEmpty() && !definition.managesWorkloads())
+                    || !clientIds.stream().allMatch(id -> id != null && !id.isBlank() && id.length() <= 200)) {
                 throw new IllegalStateException("Invalid OAuth authority definition");
             }
             URI issuer = PublicEndpoints.https(definition.issuer());
@@ -137,6 +163,9 @@ public class OAuthAuthorities {
                 throw new IllegalStateException("OAuth token lifetime must be between 60 and 3600 seconds");
             }
             String ref = definition.workloadStatusSecretEnv();
+            if (definition.managesWorkloads() && ref == null) {
+                throw new IllegalStateException("Managed workloads require live Octop workload status");
+            }
             if (ref != null && (!ref.matches("EMP_WORKLOAD_STATUS_[A-Z0-9_]{1,64}")
                     || !issuer.getRawPath().endsWith("/identity"))) {
                 throw new IllegalStateException("Workload status requires an Octop identity issuer and a dedicated secret reference");
@@ -150,7 +179,11 @@ public class OAuthAuthorities {
         String tenant() { return definition.tenant(); }
         String issuer() { return definition.issuer(); }
         boolean requiresProof() { return definition.requireDpop(); }
-        boolean allowedClient(String client) { return client != null && definition.clientIds().contains(client); }
+        boolean allowedClient(String client) { return client != null && clientIds.contains(client); }
+        boolean managesWorkload(String client) {
+            return definition.managesWorkloads() && client != null
+                    && client.matches("octop-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+        }
         int maxTokenSeconds() { return maxTokenSeconds; }
         boolean requiresWorkloadStatus() { return workloadStatusSecret != null; }
 

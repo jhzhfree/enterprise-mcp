@@ -3,6 +3,7 @@ package io.enterprisemcp.security;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.Actor;
 import io.enterprisemcp.domain.Models.Role;
+import io.enterprisemcp.domain.Problem;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -23,12 +24,21 @@ public class ExternalIdentities {
     }
 
     public Actor actor(String tenant, String issuer, String externalSubject) {
+        return activeActor(tenant, issuer, externalSubject, false);
+    }
+
+    Actor managedActor(String tenant, String issuer, String externalSubject) {
+        return activeActor(tenant, issuer, externalSubject, true);
+    }
+
+    private Actor activeActor(String tenant, String issuer, String externalSubject, boolean managed) {
         var rows = jdbc.query("""
                 SELECT s.slug,s.name,s.role FROM emp_external_identity i
                 JOIN emp_subject s ON (i.tenant,i.subject) = (s.tenant,s.slug)
                 WHERE i.tenant=? AND i.identity_hash=? AND s.enabled
+                  AND (NOT ? OR (i.managed_workload AND s.role='AGENT'))
                 """, (rs, row) -> new Actor(tenant, rs.getString("slug"), rs.getString("name"),
-                Role.valueOf(rs.getString("role"))), tenant, identity(issuer, externalSubject));
+                Role.valueOf(rs.getString("role"))), tenant, identity(issuer, externalSubject), managed);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
@@ -38,6 +48,17 @@ public class ExternalIdentities {
                 tenant, identity(issuer, externalSubject), slug);
     }
 
+    public void bindManagedWorkload(String tenant, String slug, String issuer, String clientId) {
+        var identity = identity(issuer, clientId);
+        jdbc.update("""
+                INSERT INTO emp_external_identity(tenant,identity_hash,subject,managed_workload) VALUES(?,?,?,TRUE)
+                ON DUPLICATE KEY UPDATE managed_workload=IF(subject=?,TRUE,managed_workload)
+                """, tenant, identity, slug, slug);
+        if (!slug.equals(boundSubject(tenant, identity))) {
+            throw Problem.conflict("This workload identity is already bound to a different Agent.");
+        }
+    }
+
     public void bootstrap(String tenant, String slug, String issuer, String externalSubject) {
         Checks.demand(validSubject(externalSubject), "The external subject is invalid.");
         var identity = identity(issuer, externalSubject);
@@ -45,12 +66,15 @@ public class ExternalIdentities {
                 INSERT INTO emp_external_identity(tenant,identity_hash,subject) VALUES(?,?,?)
                 ON DUPLICATE KEY UPDATE identity_hash=identity_hash
                 """, tenant, identity, slug);
-        String bound = jdbc.queryForObject("""
-                SELECT subject FROM emp_external_identity WHERE tenant=? AND identity_hash=?
-                """, String.class, tenant, identity);
-        if (!slug.equals(bound)) {
+        if (!slug.equals(boundSubject(tenant, identity))) {
             throw new IllegalStateException("External identity is already bound to a different operator");
         }
+    }
+
+    private String boundSubject(String tenant, byte[] identity) {
+        return jdbc.queryForObject("""
+                SELECT subject FROM emp_external_identity WHERE tenant=? AND identity_hash=?
+                """, String.class, tenant, identity);
     }
 
     public boolean unbind(String tenant, String slug, String issuer, String externalSubject) {

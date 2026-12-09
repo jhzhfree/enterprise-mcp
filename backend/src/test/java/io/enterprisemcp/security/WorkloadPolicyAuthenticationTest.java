@@ -54,7 +54,7 @@ class WorkloadPolicyAuthenticationTest {
 
         String original = "a".repeat(64);
         String replacement = "b".repeat(64);
-        String oldToken = token(key, original);
+        String oldToken = token(key, CLIENT, CLIENT, AUDIENCE, "workload", original);
         when(authority.workloadState(CLIENT)).thenReturn(new OAuthAuthorities.WorkloadState(true, original));
         assertThat(authentication.authenticate(oldToken, null, "POST", PATH, ROUTE).workloadGeneration())
                 .isEqualTo(original);
@@ -63,8 +63,47 @@ class WorkloadPolicyAuthenticationTest {
         assertInvalid(authentication, oldToken);
         when(authority.workloadState(CLIENT)).thenReturn(new OAuthAuthorities.WorkloadState(true, replacement));
         assertInvalid(authentication, oldToken);
-        assertThat(authentication.authenticate(token(key, replacement), null, "POST", PATH, ROUTE).actor())
+        assertThat(authentication.authenticate(token(key, CLIENT, CLIENT, AUDIENCE, "workload", replacement),
+                null, "POST", PATH, ROUTE).actor())
                 .isEqualTo(actor);
+    }
+
+    @Test
+    void managedWorkloadRequiresExplicitActiveBindingAndMayOnlyUseMcpAudience() throws Exception {
+        String client = "octop-76a5df4a-1dad-4ae5-98ff-fd2f94ef3812";
+        String generation = "a".repeat(64);
+        RSAKey key = new RSAKeyGenerator(2048).keyID("fixture").generate();
+        var authorities = mock(OAuthAuthorities.class);
+        var authority = mock(OAuthAuthorities.Authority.class);
+        var identities = mock(ExternalIdentities.class);
+        var endpoints = mock(PublicEndpoints.class);
+        var authentication = new OAuthAuthentication(authorities, identities, endpoints, Clock.fixed(NOW, ZoneOffset.UTC));
+        var actor = new Actor("acme", "employee", "Employee", Role.AGENT);
+        when(authorities.find(ISSUER)).thenReturn(authority);
+        when(authority.tenant()).thenReturn("acme");
+        when(authority.issuer()).thenReturn(ISSUER);
+        when(authority.managesWorkload(client)).thenReturn(true);
+        when(authority.requiresWorkloadStatus()).thenReturn(true);
+        when(authority.maxTokenSeconds()).thenReturn(300);
+        when(authority.verificationKey("fixture")).thenReturn(key.toPublicJWK());
+        when(authority.workloadState(client)).thenReturn(new OAuthAuthorities.WorkloadState(true, generation));
+        when(identities.actor("acme", ISSUER, client)).thenReturn(actor);
+        when(endpoints.url(PATH)).thenReturn(AUDIENCE);
+        String managementPath = "/api/admin/v1";
+        String managementAudience = "https://mcp.example" + managementPath;
+        when(endpoints.url(managementPath)).thenReturn(managementAudience);
+
+        String signed = token(key, client, client, AUDIENCE, "workload", generation);
+        assertInvalid(authentication, signed);
+        when(identities.managedActor("acme", ISSUER, client)).thenReturn(actor);
+        assertThat(authentication.authenticate(signed, null, "POST", PATH, ROUTE).actor()).isEqualTo(actor);
+        assertInvalid(authentication, token(key, client, "another-subject", AUDIENCE, "workload", generation));
+        assertInvalid(authentication, token(key, client, client, AUDIENCE, "user", generation));
+        assertThatThrownBy(() -> authentication.authenticate(
+                token(key, client, client, managementAudience, "workload", generation), null, "GET", managementPath, null))
+                .isInstanceOfSatisfying(Problem.class, problem -> assertThat(problem.status()).isEqualTo(401));
+        when(identities.managedActor("acme", ISSUER, client)).thenReturn(null);
+        assertInvalid(authentication, signed);
     }
 
     private static void assertInvalid(OAuthAuthentication authentication, String token) {
@@ -72,10 +111,11 @@ class WorkloadPolicyAuthenticationTest {
                 .isInstanceOfSatisfying(Problem.class, problem -> assertThat(problem.status()).isEqualTo(401));
     }
 
-    private static String token(RSAKey key, String generation) throws Exception {
-        var claims = new JWTClaimsSet.Builder().issuer(ISSUER).subject(CLIENT).audience(AUDIENCE)
+    private static String token(RSAKey key, String client, String subject, String audience, String type,
+                                String generation) throws Exception {
+        var claims = new JWTClaimsSet.Builder().issuer(ISSUER).subject(subject).audience(audience)
                 .issueTime(Date.from(NOW)).expirationTime(Date.from(NOW.plusSeconds(120))).jwtID("fixture-token")
-                .claim("client_id", CLIENT).claim("scope", "mcp:access").claim("subject_type", "workload")
+                .claim("client_id", client).claim("scope", "mcp:access emp:admin").claim("subject_type", type)
                 .claim("workload_generation", generation).build();
         var header = new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("fixture")
                 .type(new JOSEObjectType("at+jwt")).build();

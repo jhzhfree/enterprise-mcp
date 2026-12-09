@@ -68,7 +68,7 @@ public class AdminController {
     record IssueKey(int days) {}
     record AgentStatus(Boolean enabled, String reason) {}
     record RevocationReconciliation(String reference) {}
-    record IdentityChange(String issuer, String externalSubject, Boolean bind) {}
+    record IdentityChange(String issuer, String externalSubject, Boolean bind, Boolean managedWorkload) {}
     record SetAccess(Long expectedPolicyEpoch, boolean connect, List<Scope> capabilities) {}
 
     @GetMapping("/session")
@@ -264,6 +264,11 @@ public class AdminController {
         return answer(request, authorities.issuers(tenant(request)));
     }
 
+    @GetMapping("/oauth/issuer-profiles")
+    Envelope issuerProfiles(HttpServletRequest request) {
+        return answer(request, authorities.bindingIssuers(tenant(request)));
+    }
+
     @PutMapping("/subjects/{slug}/status")
     Envelope agentStatus(HttpServletRequest request, @PathVariable String slug, @RequestBody AgentStatus form) {
         Checks.demand(form.enabled() != null, "The Agent's enabled state is required.");
@@ -274,7 +279,8 @@ public class AdminController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void changeIdentity(HttpServletRequest request, @PathVariable String slug, @RequestBody IdentityChange form) {
         Checks.demand(form.bind() != null, "The identity binding decision is required.");
-        admin.changeIdentity(context(request), slug, form.issuer(), form.externalSubject(), form.bind());
+        admin.changeIdentity(context(request), slug, form.issuer(), form.externalSubject(), form.bind(),
+                Boolean.TRUE.equals(form.managedWorkload()));
     }
 
     @GetMapping("/subjects/{slug}/api-keys")

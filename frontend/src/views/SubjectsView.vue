@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Copy, KeyRound, Plus, UserRound, UsersRound } from '@lucide/vue'
 import { type Api, copyText, describeError } from '../api'
 import { type IssuedKey, type KeyInfo, type Page, type Subject, roleNames, timeLabel } from '../types'
 import Modal from '../components/Modal.vue'
 
 const props = defineProps<{ api: Api; canWrite: boolean }>()
+type BindingIssuer = { issuer: string; allowManagedWorkloads: boolean }
 const subjects = ref<Subject[]>([])
 const next = ref<string | null>(null)
 const error = ref('')
@@ -21,9 +22,13 @@ const issued = ref<IssuedKey>()
 const pendingRevoke = ref<KeyInfo>()
 const days = ref(30)
 const copied = ref(false)
-const issuers = ref<string[]>([])
+const issuers = ref<BindingIssuer[]>([])
 const issuer = ref('')
 const externalSubject = ref('')
+const managedWorkload = ref(false)
+const allowsManagedWorkloads = computed(() => issuers.value.some(
+  profile => profile.issuer === issuer.value && profile.allowManagedWorkloads,
+))
 const statusReason = ref('')
 const identityNotice = ref('')
 
@@ -72,23 +77,27 @@ async function loadKeys(append = false) {
 async function openIdentity(subject: Subject) {
   activeSubject.value = subject
   mode.value = 'identity'
+  issuers.value = []
   issuer.value = ''
   externalSubject.value = ''
+  managedWorkload.value = false
   statusReason.value = ''
   identityNotice.value = ''
   await keyAction(async () => {
-    issuers.value = await props.api<string[]>('/oauth/issuers')
-    issuer.value = issuers.value[0] ?? ''
+    issuers.value = await props.api<BindingIssuer[]>('/oauth/issuer-profiles')
+    issuer.value = issuers.value[0]?.issuer ?? ''
   })
 }
 
 async function changeIdentity(bind: boolean) {
   if (!activeSubject.value || !issuer.value || !externalSubject.value) return
   const slug = encodeURIComponent(activeSubject.value.slug)
+  const managed = bind && allowsManagedWorkloads.value && managedWorkload.value
   await keyAction(async () => {
     await props.api('/subjects/' + slug + '/external-identity', 'PUT',
-      { issuer: issuer.value, externalSubject: externalSubject.value, bind })
-    identityNotice.value = bind ? '已绑定外部身份。' : '外部身份已解除绑定。'
+      { issuer: issuer.value, externalSubject: externalSubject.value, bind, ...(managed && { managedWorkload: true }) })
+    identityNotice.value = managed ? '已登记 Octop 工作负载。请在服务的访问授权中设置所需能力和资源范围。'
+      : bind ? '已绑定外部身份。' : '外部身份已解除绑定。'
     externalSubject.value = ''
   })
 }
@@ -239,8 +248,12 @@ onMounted(() => load())
         <button class="secondary fit" :disabled="busy || !statusReason">{{ activeSubject?.enabled ? '停用 Agent' : '恢复 Agent' }}</button>
       </form>
       <form v-if="issuers.length" class="form-stack" @submit.prevent="changeIdentity(true)">
-        <label>企业签发方<select v-model="issuer" required><option v-for="value in issuers" :key="value">{{ value }}</option></select></label>
-        <label>外部主体 (sub)<input v-model.trim="externalSubject" maxlength="255" required /></label>
+        <label>企业签发方<select v-model="issuer" required @change="managedWorkload = false"><option v-for="profile in issuers" :key="profile.issuer">{{ profile.issuer }}</option></select></label>
+        <label v-if="allowsManagedWorkloads" class="check-label">
+          <input v-model="managedWorkload" type="checkbox" /> 登记 Octop 工作负载
+        </label>
+        <p v-if="managedWorkload" class="muted">填入 Octop 显示的客户端 ID。网关会实时核验该客户端。</p>
+        <label>{{ managedWorkload ? 'Octop 客户端 ID' : '外部主体 (sub)' }}<input v-model.trim="externalSubject" maxlength="255" required /></label>
         <div class="form-actions">
           <button type="button" class="secondary" :disabled="busy || !externalSubject" @click="changeIdentity(false)">解除绑定</button>
           <button class="primary" :disabled="busy || !externalSubject">绑定身份</button>

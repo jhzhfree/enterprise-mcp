@@ -9,10 +9,11 @@
 ## Octop 智能体身份
 
 Octop 的工作负载身份模块可给已登记的智能体签发短期访问令牌。部署者将 Octop 的 HTTPS
-签发方和公钥地址 `/identity/.well-known/jwks.json` 配置到 `EMP_OAUTH_CONFIG_FILE`，把登记的
-客户端 ID 加入相应租户的 `clientIds`。在 **主体与凭证** 绑定外部签发方和同一客户端 ID
-作为外部 subject，再为服务配置发现和调用权限。Octop 的受众为连接配置里的完整 HTTPS
-MCP 端点。此通道使用 Bearer，适合已批准使用 Bearer 的发行方。 [生产认证配置](production.md)
+签发方和公钥地址 `/identity/.well-known/jwks.json` 配置到 `EMP_OAUTH_CONFIG_FILE`。
+启用托管登记后，在 **主体与凭证 → 管理身份** 勾选 **登记 Octop 工作负载**，粘贴客户端 ID。
+已有部署可以继续在 `clientIds` 配置客户端，并把同一 ID 作为普通外部主体绑定。
+在服务中配置发现与调用权限。令牌受众为连接配置中的完整 HTTPS MCP 端点。
+Octop 使用 Bearer，适合已批准使用 Bearer 的发行方。[生产认证配置](production.md#实时复核员工工作负载)
 
 Python 客户端通过 `OctopWorkloadAuth` 逐次换证。应用从本地安全存储加载登记对应的私钥，
 再提供 RS256 签名函数。以下 `private_key` 为进程内已经加载的客户端私钥。

@@ -1558,6 +1558,34 @@ paths:
                 - requestId
         default:
           $ref: '#/components/responses/Problem'
+  /oauth/issuer-profiles:
+    get:
+      summary: 查询本租户签发方的工作负载登记选项
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [issuer, allowManagedWorkloads]
+                      properties:
+                        issuer:
+                          type: string
+                          format: uri
+                        allowManagedWorkloads:
+                          type: boolean
+                  requestId:
+                    type: string
+                    format: uuid
+        default:
+          $ref: '#/components/responses/Problem'
   /subjects/{slug}/status:
     put:
       summary: 停用或恢复 Agent
@@ -1602,7 +1630,7 @@ paths:
   /subjects/{slug}/external-identity:
     put:
       summary: 绑定或解绑 Agent 的 OAuth 主体
-      description: 配置开发者。
+      description: 配置开发者。启用 managedWorkload 时实时核验并登记 Octop 工作负载。
       responses:
         '204':
           description: 成功
@@ -3337,6 +3365,10 @@ components:
           maxLength: 255
         bind:
           type: boolean
+        managedWorkload:
+          type: boolean
+          default: false
+          description: 绑定时登记 Octop 客户端。此选项要求签发方已启用托管登记。解除绑定时忽略此值。
       required:
       - issuer
       - externalSubject

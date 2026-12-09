@@ -268,11 +268,15 @@ public class PublisherAdmin {
     }
 
     @Transactional
-    public void changeIdentity(RequestContext request, String slug, String issuer, String externalSubject, boolean bind) {
+    public void changeIdentity(RequestContext request, String slug, String issuer, String externalSubject,
+                               boolean bind, boolean managedWorkload) {
         request.actor().require(Role.AUTHOR);
         String tenant = request.actor().tenant();
         requireAgent(tenant, slug);
-        if (bind) {
+        if (bind && managedWorkload) {
+            authorities.requireManagedWorkload(tenant, issuer, externalSubject);
+            externalIdentities.bindManagedWorkload(tenant, slug, issuer, externalSubject);
+        } else if (bind) {
             authorities.requireIssuer(tenant, issuer);
             externalIdentities.bind(tenant, slug, issuer, externalSubject);
         } else {
@@ -281,7 +285,8 @@ public class PublisherAdmin {
                 throw Problem.missing();
             }
         }
-        log(request, null, null, bind ? "IDENTITY_BIND" : "IDENTITY_UNBIND", slug, "OK");
+        String action = bind ? "IDENTITY_BIND" : "IDENTITY_UNBIND";
+        log(request, null, null, bind && managedWorkload ? "WORKLOAD_ADMIT" : action, slug, "OK");
     }
 
     @Transactional

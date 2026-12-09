@@ -106,7 +106,25 @@ ERP 接入使用 HTTPS 授权码、S256 PKCE、`client_secret_post` 换证、`re
 
 ### 实时复核员工工作负载
 
-在 Octop 启用企业微信通讯录权限核验，为每位员工登记其本人拥有的智能体工作负载。生成一个独立的 base64url 编码 32 字节随机秘密，通过 Octop 的 `OCTOP_WORKLOAD_STATUS_SECRET_FILE` 挂载，并在 enterprise-mcp 中将对应秘密注入 `EMP_WORKLOAD_STATUS_OCTOP`。在该 Octop 签发方的 `EMP_OAUTH_CONFIG_FILE` 条目中加入 `"workloadStatusSecretEnv": "EMP_WORKLOAD_STATUS_OCTOP"`。网关通过受信 HTTPS 访问同一签发方下的 `/v1/workloads/{clientId}/policy`。按原有方式分配工作负载客户端白名单和 MCP 受众。
+在 Octop 启用企业微信通讯录权限核验，为每位员工登记其本人拥有的智能体工作负载。生成一个独立的 base64url 编码 32 字节随机秘密，通过 Octop 的 `OCTOP_WORKLOAD_STATUS_SECRET_FILE` 挂载，并在 enterprise-mcp 中将对应秘密注入 `EMP_WORKLOAD_STATUS_OCTOP`。在该 Octop 签发方的 `EMP_OAUTH_CONFIG_FILE` 条目中加入 `"workloadStatusSecretEnv": "EMP_WORKLOAD_STATUS_OCTOP"`。网关通过受信 HTTPS 访问同一签发方下的 `/v1/workloads/{clientId}/policy`。
+
+部署者可为该签发方开启 `"allowManagedWorkloads": true`。首次启用时加载配置并应用 Flyway V15。之后配置开发者进入 **主体与凭证 → 管理身份**，选择 Octop 签发方，勾选 **登记 Octop 工作负载**，填入 Octop 显示的客户端 ID，点击 **绑定身份**。网关确认客户端有效后记录 `WORKLOAD_ADMIT`。后续登记直接生效，可以对同一 Agent 的已有绑定补做登记。解除绑定或停用 Agent 后，旧令牌的后续请求也会被拒绝。已授权工具、项目和账号仍在各服务与连接的授权流程中配置。
+
+已配置的 `clientIds` 和普通的外部身份绑定仍可使用。无需保留静态客户端的签发方可把 `clientIds` 设为空数组。只有明确勾选登记的绑定才会获得这项能力。网关要求绑定的 Agent 处于启用状态，并校验目标 MCP 受众、签名和实时工作负载版本。
+
+以下签发方条目使用后台登记，并允许 Octop 使用 Bearer 连接。
+
+```json
+{
+  "tenant": "acme",
+  "issuer": "https://octop.example.com/identity",
+  "jwksUri": "https://octop.example.com/identity/.well-known/jwks.json",
+  "clientIds": [],
+  "requireDpop": false,
+  "workloadStatusSecretEnv": "EMP_WORKLOAD_STATUS_OCTOP",
+  "allowManagedWorkloads": true
+}
+```
 
 员工离开目录、被禁用或其客户端被吊销时，实时身份检查会拒绝后续业务调用。网关在后台使用同一身份服务的 `/v1/workloads/{clientId}/revocation-state` 核对仍持有 ERP 凭据的委托。明确撤权、工作负载版本变化或本地委托到期都会触发本地凭据清除和 ERP 撤权任务。目录过期、HTTP 错误和旧版身份服务的返回只会留待再次核验。重新入职或启用后，工作负载版本变化的委托须由审核人员重新授权，再由员工完成 ERP 授权。旧版本审批仍按原授权版本校验。
 
@@ -118,7 +136,7 @@ ERP 接入使用 HTTPS 授权码、S256 PKCE、`client_secret_post` 换证、`re
 
 ## 企业身份提供方
 
-`EMP_OAUTH_CONFIG_FILE` 指向仅由部署者维护的 JSON 目录。每个发行方绑定一个租户；令牌必须来自允许的 `clientIds`。
+`EMP_OAUTH_CONFIG_FILE` 指向仅由部署者维护的 JSON 文件。每个发行方绑定一个租户。网关接受该发行方允许的 `clientIds`，以及为启用托管登记的 Octop 签发方在后台登记的工作负载。
 
 ```json
 [
