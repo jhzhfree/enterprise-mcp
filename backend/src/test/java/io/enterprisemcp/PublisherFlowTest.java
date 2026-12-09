@@ -935,6 +935,29 @@ class PublisherFlowTest {
     }
 
     @Test
+    void modernDiscoveryReportsInvocationGrantsWithoutChangingDiscoveryVisibility() throws Exception {
+        String service = slug("discovery-grant");
+        setupDraft(author, service, "guide", sampleCapabilities(false));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(Map.of(
+                "kind", "TOOL", "key", TOOL, "discover", true, "use", false, "allowedAssets", List.of(ASSET))));
+        var transport = HttpClientMcpTransport.builder("http://127.0.0.1:" + port + "/mcp/acme/" + service + "/modern")
+                .requestCustomizer(McpHttpRequestCustomizer.fromSync((request, headers, ctx) ->
+                        headers.set("Authorization", "Bearer " + agent.secret()))).build();
+        var client = io.modelcontextprotocol.modern.client.McpClient.sync(transport).build();
+        var discovered = client.tools().list().tools().getFirst();
+        assertThat(discovered.name()).isEqualTo(TOOL);
+        assertThat(discovered.meta()).containsOnly(Map.entry("io.enterprisemcp/invocationGranted", false));
+        assertThat(client.tool(TOOL).arguments(Map.of("asset_id", ASSET)).call().isError()).isTrue();
+
+        grant(author, service, agent, List.of(scope("TOOL", TOOL, ASSET)));
+        assertThat(client.tools().list().tools().getFirst().meta())
+                .containsOnly(Map.entry("io.enterprisemcp/invocationGranted", true));
+        assertThat(client.tool(TOOL).arguments(Map.of("asset_id", ASSET)).call().isError()).isFalse();
+    }
+
+    @Test
     void modernSdkDiscoversCallsAndEnforcesWireHeaders() throws Exception {
         String service = slug("modern");
         setupDraft(author, service, "modern guide", sampleCapabilities(true));

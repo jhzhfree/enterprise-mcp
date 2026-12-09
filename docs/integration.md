@@ -271,6 +271,8 @@ python3 integrations/python/jira_adapter.py --catalog /run/config/connectors.jso
 
 连接器的 `rowOutput` 为只读列表结果登记逐行允许的字段。每个列表在 `output` 指定数组路径，在 `rowOutput` 指定行字段及其相对路径。工具输出契约应为单层数组，每行是仅含已登记标量字段的对象，`maxItems` 上限为十条。网关验证结果中声明的项目键和输出契约。
 
+Modern `tools/list` 的已发现工具在 `_meta.io.enterprisemcp/invocationGranted` 提供当前主体的调用授权。客户端可以据此筛选呈现给模型的工具。运行时调用继续核验连接、工具、项目范围以及适用的执行账号和审批条件。
+
 ### 同一适配器接入查询与审批写入
 
 `BusinessAdapter` 使用同一份连接器目录注册读回调与审批写入回调。各操作可以使用各自的租户、密钥、服务凭证、资产参数和域名。部署时可把 ERP、OA 和 WMS 分别放在拥有相应权限的进程中，也可在同一受管进程注册多个操作。

@@ -162,6 +162,11 @@ public class McpRuntime {
         return !contracts.writes(view.tenant(), tool);
     }
 
+    public boolean invocationGranted(View view, Tool tool) {
+        var grant = permissions(view, tool);
+        return grant.use() && (readOnly(view, tool) || grant.scope().maySubmitWrite());
+    }
+
     public EmployeeAccounts.Consent delegation(View view, String name, EmployeeAccounts.Action action, String state, String code) {
         Tool tool = (Tool) resolve(view, Kind.TOOL, name);
         Scope scope = requireUse(view, tool);

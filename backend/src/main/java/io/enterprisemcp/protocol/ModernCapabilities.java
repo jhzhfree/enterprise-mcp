@@ -27,6 +27,7 @@ import static io.modelcontextprotocol.modern.McpSchema.*;
 
 final class ModernCapabilities implements McpFeature {
     static final String VIEW = ModernCapabilities.class.getName() + ".view";
+    private static final String INVOCATION_GRANT = "io.enterprisemcp/invocationGranted";
     private final ObjectMapper mapper;
     private final McpRuntime runtime;
 
@@ -72,7 +73,8 @@ final class ModernCapabilities implements McpFeature {
                         .map(tool -> McpSchema.Tool.builder(tool.key(), schema(tool.inputSchema()))
                                 .title(tool.title()).description(tool.description()).outputSchema(schema(tool.outputSchema()))
                                 .annotations(ToolAnnotations.builder().readOnlyHint(runtime.readOnly(view, tool)).destructiveHint(false)
-                                        .idempotentHint(true).openWorldHint(true).build()).build())
+                                        .idempotentHint(true).openWorldHint(true).build())
+                                .meta(Map.of(INVOCATION_GRANT, runtime.invocationGranted(view, tool))).build())
                         .toList()).nextCursor(page.nextCursor()).ttlMs(0).cacheScope(CacheScope.PRIVATE).build();
             }
             case METHOD_TOOLS_CALL -> call(view, required(params, "name", 64), arguments(params));
