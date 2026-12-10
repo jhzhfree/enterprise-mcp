@@ -4,12 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "enterprise-mcp-publisher-adapter"
-version = "0.1.0"
+version = "0.2.0"
 description = "Host read and approved-write Enterprise MCP Publisher connector operations"
 requires-python = ">=3.10"
 
 [project.scripts]
 emp-mcp-jira-adapter = "jira_adapter:main"
+emp-mcp-oa-work-order-adapter = "oa_work_order_adapter:main"
 
 [tool.setuptools]
-py-modules = ["enterprise_mcp_adapter", "jira_adapter"]
+py-modules = ["enterprise_mcp_adapter", "jira_adapter", "oa_work_order_adapter"]

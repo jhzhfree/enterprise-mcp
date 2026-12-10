@@ -52,7 +52,11 @@ PYTHON
 cp backend/target/bom.json "$emp_out/backend.cdx.json"
 cp backend/target/enterprise-mcp.jar "$emp_out/enterprise-mcp-$emp_version.jar"
 git archive --format=tar.gz --output="$emp_out/enterprise-mcp-deployment-$emp_version.tar.gz" \
-    "$emp_revision" deploy docs README.md integrations/python/{inventory_adapter,enterprise_mcp_adapter,jira_adapter}.py
+    "$emp_revision" deploy docs README.md \
+    integrations/python/{inventory_adapter,enterprise_mcp_adapter,jira_adapter,oa_work_order_adapter}.py
+mkdir "$emp_work/deployment"
+tar -xzf "$emp_out/enterprise-mcp-deployment-$emp_version.tar.gz" -C "$emp_work/deployment"
+python3 -B "$emp_work/deployment/integrations/python/oa_work_order_adapter.py" --help >/dev/null
 git archive --format=zip --prefix="enterprise-mcp-$emp_version/" \
     --output="$emp_out/enterprise-mcp-source-$emp_version.zip" "$emp_revision"
 git archive "$emp_revision" integrations/node integrations/python | tar -x -C "$emp_work"
@@ -87,6 +91,7 @@ python3 -m venv "$emp_work/python-consumer"
     cd "$emp_work"
     python-consumer/bin/emp-mcp-python --help >/dev/null
     python-consumer/bin/emp-mcp-jira-adapter --help >/dev/null
+    python-consumer/bin/emp-mcp-oa-work-order-adapter --help >/dev/null
     python-consumer/bin/python -I -c 'from enterprise_mcp_client import EnterpriseMcpClient, resolve_connection_profile'
     python-consumer/bin/python -I -c 'from enterprise_mcp_adapter import ReadAdapter'
 )

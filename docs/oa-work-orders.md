@@ -63,6 +63,8 @@ python3 integrations/python/oa_work_order_adapter.py \
   --bind 127.0.0.1 --port 9443
 ```
 
+部署归档包含上述脚本、模拟数据和接入合同。安装发布制品中的 Python 适配器 Wheel 后，也可用 `emp-mcp-oa-work-order-adapter` 代替启动命令的 `python3 integrations/python/oa_work_order_adapter.py`，参数相同。
+
 在隔离环境验收两名员工分别查询本人和他人的工单，完成一次和退回一次。确认待审批期间 OA 无变更，重复执行返回同一回执。另一次审批期间改变工单版本，检查返回 `STALE`。撤销员工委托后验证旧审批无法继续写入。业务回调的可重复验证命令如下。
 
 ```bash

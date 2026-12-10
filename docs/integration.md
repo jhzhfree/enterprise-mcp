@@ -215,7 +215,7 @@ Python 3.10+ 业务应用可以离线安装适配器 wheel。适配器与 Publis
 
 ```bash
 python3 -m pip wheel --no-deps --wheel-dir dist ./integrations/python
-python3 -m pip install --no-index ./dist/enterprise_mcp_publisher_adapter-0.1.0-py3-none-any.whl
+python3 -m pip install --no-index ./dist/enterprise_mcp_publisher_adapter-0.2.0-py3-none-any.whl
 ```
 
 将 `ReadAdapter` 实例作为 WSGI 应用挂载，或在现有 Web 路由中调用 `adapter.response(method, target, assertion, authorization)`，将得到的 HTTP 状态和 JSON 对象写入响应。后者的 `target` 为原请求的路径与查询串，两个凭证参数来自 `X-EMP-Assertion` 和 `Authorization`。
