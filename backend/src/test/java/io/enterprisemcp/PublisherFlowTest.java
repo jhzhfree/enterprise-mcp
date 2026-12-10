@@ -179,7 +179,7 @@ class PublisherFlowTest {
         String other = agent(author).slug();
         String issuer = OAuthFixture.ISSUER;
         String client = "octop-" + UUID.randomUUID();
-        String secondClient = "octop-" + UUID.randomUUID();
+        String secondClient = "qwenpaw-" + UUID.randomUUID();
         String path = "/subjects/" + subject + "/managed-workloads";
         identities.bind("acme", subject, issuer, "static-identity");
         identities.bindManagedWorkload("acme", subject, issuer, client);

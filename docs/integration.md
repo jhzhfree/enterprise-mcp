@@ -54,7 +54,7 @@ enterprise-mcp 的主体，再撤销 Octop 的登记。签发方仍按租户配�
 }
 ```
 
-网关中的状态查询密钥须与 Hub 的状态密钥一致，网关 JVM 应信任 Hub 的 HTTPS 证书。启用 Modern MCP，然后在 **主体与凭证 → 管理身份** 选择 QwenPaw 发行方，勾选 **登记工作负载**，录入员工企业应用页面的 `qwenpaw-…` 客户端 ID。分别为 Jira 项目或 OA 工单配置授权。OA 写入仍需分配个人账号委托和申请权限，由独立审核人审查。网关逐次核验该员工工作负载的当前状态，移除登记或 Hub 确认员工停用后拒绝后续请求。
+部署网关时应用 Flyway V17，以保存完整的 QwenPaw 客户端 ID。网关中的状态查询密钥须与 Hub 的状态密钥一致，网关 JVM 应信任 Hub 的 HTTPS 证书。启用 Modern MCP，然后在 **主体与凭证 → 管理身份** 选择 QwenPaw 发行方，勾选 **登记工作负载**，录入员工企业应用页面的 `qwenpaw-…` 客户端 ID。分别为 Jira 项目或 OA 工单配置授权。OA 写入仍需分配个人账号委托和申请权限，由独立审核人审查。网关逐次核验该员工工作负载的当前状态，移除登记或 Hub 确认员工停用后拒绝后续请求。
 
 [QwenPaw Hub 操作说明](https://github.com/jhzhfree/QwenPaw/blob/feature/qwenpaw-enterprise-delivery/HUB_ENTERPRISE_zh.md) · [Jira 工单查询](#jira-data-center-工单查询) · [OA 工单接入](oa-work-orders.md)
 
