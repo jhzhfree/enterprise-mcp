@@ -36,6 +36,28 @@ client = EnterpriseMcpClient(endpoint, authorize=authorize)
 enterprise-mcp 的主体，再撤销 Octop 的登记。签发方仍按租户配置，业务执行账号继续由
 已启用的操作和连接授权决定。
 
+## QwenPaw Hub 员工工作负载
+
+在 `EMP_OAUTH_CONFIG_FILE` 中给 QwenPaw 添加独立发行方。已有 Octop 发行方可并列保留。`managedWorkloadPrefix` 缺省沿用 `octop`，QwenPaw 显式设置为 `qwenpaw`。
+
+```json
+{
+  "tenant": "acme",
+  "issuer": "https://hub.example.org/identity",
+  "jwksUri": "https://hub.example.org/identity/.well-known/jwks.json",
+  "requireDpop": false,
+  "clientIds": [],
+  "allowManagedWorkloads": true,
+  "managedWorkloadPrefix": "qwenpaw",
+  "maxTokenSeconds": 60,
+  "workloadStatusSecretEnv": "EMP_WORKLOAD_STATUS_QWENPAW"
+}
+```
+
+网关中的状态查询密钥须与 Hub 的状态密钥一致，网关 JVM 应信任 Hub 的 HTTPS 证书。启用 Modern MCP，然后在 **主体与凭证 → 管理身份** 选择 QwenPaw 发行方，勾选 **登记工作负载**，录入员工企业应用页面的 `qwenpaw-…` 客户端 ID。分别为 Jira 项目或 OA 工单配置授权。OA 写入仍需分配个人账号委托和申请权限，由独立审核人审查。网关逐次核验该员工工作负载的当前状态，移除登记或 Hub 确认员工停用后拒绝后续请求。
+
+[QwenPaw Hub 操作说明](https://github.com/jhzhfree/QwenPaw/blob/feature/qwenpaw-enterprise-delivery/HUB_ENTERPRISE_zh.md) · [Jira 工单查询](#jira-data-center-工单查询) · [OA 工单接入](oa-work-orders.md)
+
 ## 选择调用方式
 
 | 场景 | 接入方式 | 连接与凭证 |

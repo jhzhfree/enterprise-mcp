@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -18,11 +19,15 @@ import io.enterprisemcp.config.PublicEndpoints.McpRoute;
 import io.enterprisemcp.domain.Models.Actor;
 import io.enterprisemcp.domain.Models.Role;
 import io.enterprisemcp.domain.Problem;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Date;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.env.MockEnvironment;
 
 class WorkloadPolicyAuthenticationTest {
     private static final Instant NOW = Instant.parse("2026-12-08T12:00:00Z");
@@ -31,6 +36,33 @@ class WorkloadPolicyAuthenticationTest {
     private static final String PATH = "/mcp/acme/procurement/modern";
     private static final String AUDIENCE = "https://mcp.example" + PATH;
     private static final McpRoute ROUTE = new McpRoute("acme", "procurement", "modern", PATH);
+
+    @Test
+    void choosesTheManagedClientNamespaceForEachIssuer(@TempDir Path directory) throws Exception {
+        Path file = directory.resolve("authorities.json");
+        Files.writeString(file, """
+                [{"tenant":"acme","issuer":"https://octop.example/identity",
+                  "jwksFile":"/keys/octop.json","allowManagedWorkloads":true,
+                  "workloadStatusSecretEnv":"EMP_WORKLOAD_STATUS_OCTOP"},
+                 {"tenant":"acme","issuer":"https://qwenpaw.example/identity",
+                  "jwksFile":"/keys/qwenpaw.json","allowManagedWorkloads":true,
+                  "managedWorkloadPrefix":"qwenpaw","workloadStatusSecretEnv":"EMP_WORKLOAD_STATUS_QWENPAW"}]
+                """);
+        var endpoints = mock(PublicEndpoints.class);
+        when(endpoints.configured()).thenReturn(true);
+        var environment = new MockEnvironment().withProperty("EMP_WORKLOAD_STATUS_OCTOP", "o".repeat(48))
+                .withProperty("EMP_WORKLOAD_STATUS_QWENPAW", "q".repeat(48));
+        var authorities = new OAuthAuthorities(new ObjectMapper(), endpoints, Clock.systemUTC(), environment,
+                mock(ExternalIdentities.class), file.toString());
+        String suffix = "-76a5df4a-1dad-4ae5-98ff-fd2f94ef3812";
+        var octop = authorities.find(ISSUER);
+        var qwenpaw = authorities.find("https://qwenpaw.example/identity");
+        assertThat(octop.managesWorkload("octop" + suffix)).isTrue();
+        assertThat(octop.managesWorkload("qwenpaw" + suffix)).isFalse();
+        assertThat(qwenpaw.managesWorkload("qwenpaw" + suffix)).isTrue();
+        assertThat(qwenpaw.managesWorkload("octop" + suffix)).isFalse();
+        assertThat(qwenpaw.managesWorkload("qwenpaw-wrong")).isFalse();
+    }
 
     @Test
     void existingTokensCannotSurviveAnInactiveOrChangedWorkloadPolicy() throws Exception {

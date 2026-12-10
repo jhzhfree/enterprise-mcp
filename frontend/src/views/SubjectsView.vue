@@ -115,7 +115,7 @@ async function changeIdentity(bind: boolean) {
   await keyAction(async () => {
     await props.api('/subjects/' + slug + '/external-identity', 'PUT',
       { issuer: issuer.value, externalSubject: externalSubject.value, bind, ...(managed && { managedWorkload: true }) })
-    identityNotice.value = managed ? '已登记 Octop 工作负载。请在服务的访问授权中设置所需能力和资源范围。'
+    identityNotice.value = managed ? '已登记工作负载。请在服务的访问授权中设置所需能力和资源范围。'
       : bind ? '已绑定外部身份。' : '外部身份已解除绑定。'
     externalSubject.value = ''
     pendingUnbind.value = undefined
@@ -129,7 +129,7 @@ async function unbindWorkload() {
   await keyAction(async () => {
     await props.api(registrationPath() + '/' + registration.id, 'DELETE')
     pendingUnbind.value = undefined
-    identityNotice.value = '已解除 Octop 工作负载绑定。'
+    identityNotice.value = '已解除工作负载绑定。'
     await loadRegistrations()
   })
 }
@@ -282,7 +282,7 @@ onMounted(() => load())
       <form v-if="issuers.length" class="form-stack" @submit.prevent="changeIdentity(true)">
         <label>企业签发方<select v-model="issuer" required @change="managedWorkload = false"><option v-for="profile in issuers" :key="profile.issuer">{{ profile.issuer }}</option></select></label>
         <label v-if="allowsManagedWorkloads" class="check-label">
-          <input v-model="managedWorkload" type="checkbox" /> 登记 Octop 工作负载
+          <input v-model="managedWorkload" type="checkbox" /> 登记工作负载
         </label>
         <p v-if="managedWorkload" class="muted">填入 Octop 显示的客户端 ID。网关会实时核验该客户端。</p>
         <label>{{ managedWorkload ? 'Octop 客户端 ID' : '外部主体 (sub)' }}<input v-model.trim="externalSubject" maxlength="255" required /></label>
@@ -291,8 +291,8 @@ onMounted(() => load())
           <button class="primary" :disabled="busy || !externalSubject">绑定身份</button>
         </div>
       </form>
-      <section class="form-stack" aria-label="已登记的 Octop 工作负载">
-        <h3>已登记的 Octop 工作负载</h3>
+      <section class="form-stack" aria-label="已登记的工作负载">
+        <h3>已登记的工作负载</h3>
         <p v-if="!workloadRegistrations.length && !busy" class="inline-empty">此 Agent 暂无托管登记。</p>
         <ul v-if="workloadRegistrations.length" class="compact-list keys-list">
           <li v-for="registration in workloadRegistrations" :key="registration.id">

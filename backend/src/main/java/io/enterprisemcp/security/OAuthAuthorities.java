@@ -39,8 +39,9 @@ public class OAuthAuthorities {
 
     record Definition(String tenant, String issuer, String jwksUri, String jwksFile, boolean requireDpop,
                       Set<String> clientIds, Integer maxTokenSeconds, String workloadStatusSecretEnv,
-                      Boolean allowManagedWorkloads) {
+                      Boolean allowManagedWorkloads, String managedWorkloadPrefix) {
         boolean managesWorkloads() { return Boolean.TRUE.equals(allowManagedWorkloads); }
+        String workloadPrefix() { return managedWorkloadPrefix == null ? "octop" : managedWorkloadPrefix; }
     }
     public record IssuerProfile(String issuer, boolean requireDpop) {}
     public record BindingIssuer(String issuer, boolean allowManagedWorkloads) {}
@@ -115,9 +116,9 @@ public class OAuthAuthorities {
     public void requireManagedWorkload(String tenant, String issuer, String clientId) {
         Authority authority = find(issuer);
         Checks.demand(authority != null && authority.tenant().equals(tenant) && authority.managesWorkload(clientId),
-                "The issuer or client ID does not support managed Octop workload registration.");
+                "The issuer or client ID does not support managed workload registration.");
         WorkloadState state = authority.workloadState(clientId);
-        Checks.demand(state.active() && state.generation() != null, "The Octop workload is not active.");
+        Checks.demand(state.active() && state.generation() != null, "The workload is not active.");
     }
 
     public WorkloadState workloadRevocationState(String tenant, String issuer, String clientId) {
@@ -153,6 +154,10 @@ public class OAuthAuthorities {
                 throw new IllegalStateException("An OAuth authority requires one JWKS source");
             }
             this.definition = definition;
+            if (definition.managedWorkloadPrefix() != null && (!definition.managesWorkloads()
+                    || !Set.of("octop", "qwenpaw").contains(definition.managedWorkloadPrefix()))) {
+                throw new IllegalStateException("Invalid managed workload prefix");
+            }
             this.jwksUri = definition.jwksUri() == null ? null : PublicEndpoints.https(definition.jwksUri());
             this.jwksFile = definition.jwksFile() == null ? null : Path.of(definition.jwksFile());
             if (jwksFile != null && !jwksFile.isAbsolute()) {
@@ -164,11 +169,11 @@ public class OAuthAuthorities {
             }
             String ref = definition.workloadStatusSecretEnv();
             if (definition.managesWorkloads() && ref == null) {
-                throw new IllegalStateException("Managed workloads require live Octop workload status");
+                throw new IllegalStateException("Managed workloads require live workload status");
             }
             if (ref != null && (!ref.matches("EMP_WORKLOAD_STATUS_[A-Z0-9_]{1,64}")
                     || !issuer.getRawPath().endsWith("/identity"))) {
-                throw new IllegalStateException("Workload status requires an Octop identity issuer and a dedicated secret reference");
+                throw new IllegalStateException("Workload status requires an identity issuer and a dedicated secret reference");
             }
             workloadStatusSecret = ref == null ? null : environment.getProperty(ref);
             if (ref != null && (workloadStatusSecret == null || !workloadStatusSecret.matches("[A-Za-z0-9_-]{43,128}"))) {
@@ -182,7 +187,7 @@ public class OAuthAuthorities {
         boolean allowedClient(String client) { return client != null && clientIds.contains(client); }
         boolean managesWorkload(String client) {
             return definition.managesWorkloads() && client != null
-                    && client.matches("octop-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+                    && client.matches(definition.workloadPrefix() + "-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
         }
         int maxTokenSeconds() { return maxTokenSeconds; }
         boolean requiresWorkloadStatus() { return workloadStatusSecret != null; }
