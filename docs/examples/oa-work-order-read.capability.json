@@ -1,0 +1,59 @@
+{
+  "kind": "TOOL",
+  "key": "get_oa_work_order",
+  "title": "查询 OA 工单",
+  "description": "使用当前员工的 OA 账号，按工单号查询标题、状态和版本。",
+  "operation": "oa_work_order_read",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    },
+    "required": [
+      "asset_id"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "COMPLETED",
+          "RETURNED"
+        ]
+      },
+      "version": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000000000
+      },
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      }
+    },
+    "required": [
+      "asset_id",
+      "status",
+      "version",
+      "title"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "OA-1001"
+  }
+}

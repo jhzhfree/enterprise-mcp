@@ -144,6 +144,22 @@ class ConnectorCatalogCheckTest {
     }
 
     @Test
+    void loadsThePublishedCustomOaCatalogInBothWriteModes() throws Exception {
+        var catalog = Path.of("..", "docs", "examples", "oa-work-orders.connectors.json");
+        var env = new MockEnvironment().withProperty("EMP_UPSTREAM_OA_WORK_ORDERS_ASSERTION", KEY);
+
+        JsonNode readOnly = run(0, env, "--catalog=" + catalog, "--writes=false");
+        assertThat(readOnly.at("/operations/0/key").textValue()).isEqualTo("oa_work_order_read");
+        assertThat(readOnly.at("/operations/0/state").textValue()).isEqualTo("CHECKED");
+        assertThat(readOnly.at("/operations/1/key").textValue()).isEqualTo("oa_work_order_process");
+        assertThat(readOnly.at("/operations/1/state").textValue()).isEqualTo("DISABLED_WRITE");
+
+        JsonNode withWrites = run(0, env, "--catalog=" + catalog, "--writes=true");
+        assertThat(withWrites.at("/operations/1/state").textValue()).isEqualTo("CHECKED");
+        assertThat(withWrites.path("issues")).isEmpty();
+    }
+
+    @Test
     void rejectsDuplicateJsonPropertiesAndInvalidOptionsSafely() throws Exception {
         Path file = temporary.resolve("duplicate.json");
         Files.writeString(file, "[{\"key\":\"read_one\",\"key\":\"read_two\"}]");

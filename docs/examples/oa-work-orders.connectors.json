@@ -1,0 +1,73 @@
+{
+  "systems": [
+    {
+      "key": "custom-oa",
+      "tenant": "acme",
+      "name": "自定义 OA"
+    }
+  ],
+  "connections": [
+    {
+      "key": "oa-work-orders-test",
+      "tenant": "acme",
+      "system": "custom-oa",
+      "environment": "TEST",
+      "origin": "https://oa-adapter.example.internal",
+      "pinnedIpv4": "10.42.0.21",
+      "allowPrivate": true,
+      "assertionKeyEnv": "EMP_UPSTREAM_OA_WORK_ORDERS_ASSERTION",
+      "accountMode": "EMPLOYEE_DELEGATION",
+      "employeeCredentialPrefix": "EMP_UPSTREAM_DELEGATED_OA_TEST_"
+    }
+  ],
+  "operations": [
+    {
+      "key": "oa_work_order_read",
+      "title": "查询 OA 工单",
+      "connection": "oa-work-orders-test",
+      "path": "/oa/v1/work-orders/{asset}",
+      "query": {},
+      "output": {
+        "asset_id": "/workOrderId",
+        "status": "/status",
+        "version": "/version",
+        "title": "/title"
+      },
+      "timeoutMs": 3500,
+      "fixture": {
+        "workOrderId": "OA-1001",
+        "title": "测试设备领用",
+        "status": "PENDING",
+        "version": 1
+      }
+    },
+    {
+      "key": "oa_work_order_process",
+      "title": "处理 OA 工单",
+      "connection": "oa-work-orders-test",
+      "path": "/oa/v1/work-orders/{asset}/decisions",
+      "query": {},
+      "output": {
+        "asset_id": "/workOrderId",
+        "status": "/status",
+        "version": "/version",
+        "outcome": "/outcome",
+        "receipt_id": "/receiptId"
+      },
+      "timeoutMs": 5000,
+      "fixture": {
+        "workOrderId": "OA-1001",
+        "status": "COMPLETED",
+        "version": 2,
+        "outcome": "APPLIED",
+        "receiptId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      },
+      "mode": "APPROVED_WRITE",
+      "body": {
+        "action": "action",
+        "expectedVersion": "expected_version",
+        "comment": "comment"
+      }
+    }
+  ]
+}

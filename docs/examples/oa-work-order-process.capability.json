@@ -1,0 +1,97 @@
+{
+  "kind": "TOOL",
+  "key": "process_oa_work_order",
+  "title": "处理 OA 工单",
+  "description": "提交完成或退回请求。独立审批后，使用原请求键和原参数执行。只有回执中的 APPLIED 表示工单状态已变更。",
+  "operation": "oa_work_order_process",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "request_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 36
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "COMPLETE",
+          "RETURN"
+        ]
+      },
+      "expected_version": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 999999999
+      },
+      "comment": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      }
+    },
+    "required": [
+      "asset_id",
+      "request_key",
+      "action",
+      "expected_version",
+      "comment"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "COMPLETED",
+          "RETURNED"
+        ]
+      },
+      "version": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000000000
+      },
+      "outcome": {
+        "type": "string",
+        "enum": [
+          "APPLIED",
+          "STALE"
+        ]
+      },
+      "receipt_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 36
+      }
+    },
+    "required": [
+      "asset_id",
+      "status",
+      "version",
+      "outcome",
+      "receipt_id"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "OA-1001",
+    "request_key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "action": "COMPLETE",
+    "expected_version": 1,
+    "comment": "已核对领用信息。"
+  }
+}

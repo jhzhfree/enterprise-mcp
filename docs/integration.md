@@ -277,6 +277,8 @@ Modern `tools/list` 的已发现工具在 `_meta.io.enterprisemcp/invocationGran
 
 ### 同一适配器接入查询与审批写入
 
+自定义 OA 的工单查询、完成与退回可采用独立的 HTTPS 合同，并使用当前员工的 OA 账号执行。[自定义 OA 工单接入](oa-work-orders.md)
+
 `BusinessAdapter` 使用同一份连接器目录注册读回调与审批写入回调。各操作可以使用各自的租户、密钥、服务凭证、资产参数和域名。部署时可把 ERP、OA 和 WMS 分别放在拥有相应权限的进程中，也可在同一受管进程注册多个操作。
 
 ```python

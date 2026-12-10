@@ -1,0 +1,32 @@
+{
+  "employeeCredentialEnvs": {
+    "OA_ALICE": "EMP_UPSTREAM_DELEGATED_OA_TEST_ALICE",
+    "OA_BOB": "EMP_UPSTREAM_DELEGATED_OA_TEST_BOB"
+  },
+  "workOrders": [
+    {
+      "tenant": "acme",
+      "workOrderId": "OA-1001",
+      "assignee": "OA_ALICE",
+      "title": "测试设备领用"
+    },
+    {
+      "tenant": "acme",
+      "workOrderId": "OA-1002",
+      "assignee": "OA_BOB",
+      "title": "测试门禁申请"
+    },
+    {
+      "tenant": "acme",
+      "workOrderId": "OA-1003",
+      "assignee": "OA_ALICE",
+      "title": "测试会议室申请"
+    },
+    {
+      "tenant": "acme",
+      "workOrderId": "OA-1004",
+      "assignee": "OA_ALICE",
+      "title": "测试账号申请"
+    }
+  ]
+}

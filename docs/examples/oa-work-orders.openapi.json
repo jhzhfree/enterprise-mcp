@@ -1,0 +1,356 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "自定义 OA 工单适配器",
+    "version": "1.0.0",
+    "description": "enterprise-mcp 到 OA 的 HTTPS 边界。网关管理独立审批和请求状态。"
+  },
+  "servers": [
+    {
+      "url": "https://oa-adapter.example.internal"
+    }
+  ],
+  "security": [
+    {
+      "EmployeeBearer": []
+    }
+  ],
+  "paths": {
+    "/oa/v1/work-orders/{workOrderId}": {
+      "get": {
+        "operationId": "oa_work_order_read",
+        "summary": "查询当前办理人的工单",
+        "parameters": [
+          {
+            "name": "workOrderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+            }
+          },
+          {
+            "name": "X-EMP-Assertion",
+            "in": "header",
+            "required": true,
+            "description": "网关签发的短期操作断言，包含租户、主体、业务账号、工单和操作标识。",
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "当前工单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkOrder"
+                },
+                "example": {
+                  "workOrderId": "OA-1001",
+                  "title": "测试设备领用",
+                  "status": "PENDING",
+                  "version": 1
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "工单不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "ASSET_UNAVAILABLE"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "适配器异常",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "ADAPTER_UNAVAILABLE"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oa/v1/work-orders/{workOrderId}/decisions": {
+      "post": {
+        "operationId": "oa_work_order_process",
+        "summary": "执行已批准的工单处理",
+        "parameters": [
+          {
+            "name": "workOrderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+            }
+          },
+          {
+            "name": "X-EMP-Assertion",
+            "in": "header",
+            "required": true,
+            "description": "网关签发的短期操作断言，包含租户、主体、业务账号、工单和操作标识。",
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "网关写入申请 ID。断言同时签名该 ID 和原始正文摘要。",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Decision"
+              },
+              "example": {
+                "action": "COMPLETE",
+                "expectedVersion": 1,
+                "comment": "已核对领用信息。"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "业务回执。APPLIED 表示状态变更。STALE 表示版本或状态已变化，未执行本次动作。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                },
+                "example": {
+                  "workOrderId": "OA-1001",
+                  "status": "COMPLETED",
+                  "version": 2,
+                  "outcome": "APPLIED",
+                  "receiptId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求正文无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "INVALID_OPERATION_BODY"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "工单或凭证不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "ASSET_UNAVAILABLE"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "同一幂等键绑定了不同请求",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "WRITE_KEY_CONFLICT"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "正文类型无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "INVALID_OPERATION_CONTENT_TYPE"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "适配器异常",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "ADAPTER_UNAVAILABLE"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "EmployeeBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "与签名中的 OA 办理人账号对应的个人凭据。"
+      }
+    },
+    "schemas": {
+      "WorkOrder": {
+        "type": "object",
+        "properties": {
+          "workOrderId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "COMPLETED",
+              "RETURNED"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "workOrderId",
+          "status",
+          "version",
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "Receipt": {
+        "type": "object",
+        "properties": {
+          "workOrderId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "COMPLETED",
+              "RETURNED"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "APPLIED",
+              "STALE"
+            ]
+          },
+          "receiptId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36
+          }
+        },
+        "required": [
+          "workOrderId",
+          "status",
+          "version",
+          "outcome",
+          "receiptId"
+        ],
+        "additionalProperties": false
+      },
+      "Decision": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "COMPLETE",
+              "RETURN"
+            ]
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999
+          },
+          "comment": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "comment"
+        ],
+        "additionalProperties": false
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}
