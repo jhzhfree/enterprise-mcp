@@ -142,7 +142,7 @@ public final class Contracts {
         };
     }
 
-    private static boolean conformsScalar(JsonNode schema, JsonNode value) {
+    static boolean conformsScalar(JsonNode schema, JsonNode value) {
         if (!fitsScalar(schema, value)) {
             return false;
         }

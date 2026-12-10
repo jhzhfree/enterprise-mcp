@@ -273,6 +273,8 @@ python3 integrations/python/jira_adapter.py --catalog /run/config/connectors.jso
 
 Modern `tools/list` 的已发现工具在 `_meta.io.enterprisemcp/invocationGranted` 提供当前主体的调用授权。客户端可以据此筛选呈现给模型的工具。运行时调用继续核验连接、工具、项目范围以及适用的执行账号和审批条件。
 
+客户端可在 Modern `tools/list` 的 `params._meta` 设置 `io.enterprisemcp/includeJiraProjectGrants` 为 `true`。对使用固定账号的 `get_jira_issue` 和 `list_jira_issues`，网关在工具 `_meta.io.enterprisemcp/jiraProjectGrants` 返回当前主体获准调用且符合输入约束的项目键。每个工具分别计算范围。该目录读取网关授权，实际访问仍由网关和 Jira 复核。部署沿用现有发布及授权配置。
+
 ### 同一适配器接入查询与审批写入
 
 `BusinessAdapter` 使用同一份连接器目录注册读回调与审批写入回调。各操作可以使用各自的租户、密钥、服务凭证、资产参数和域名。部署时可把 ERP、OA 和 WMS 分别放在拥有相应权限的进程中，也可在同一受管进程注册多个操作。

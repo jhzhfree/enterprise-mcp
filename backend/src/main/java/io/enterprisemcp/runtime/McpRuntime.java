@@ -1,6 +1,7 @@
 package io.enterprisemcp.runtime;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import io.enterprisemcp.domain.Checks;
 import io.enterprisemcp.domain.Models.*;
 import io.enterprisemcp.domain.Problem;
@@ -13,12 +14,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
 @Component
 public class McpRuntime {
     private static final int PAGE_SIZE = 50;
     private static final String WRITE_STATUS_URI = "emp://write-requests/status?key=";
+    private static final Pattern JIRA_PROJECT = Pattern.compile("[A-Z][A-Z0-9_]{0,31}");
     private final RuntimeSnapshot snapshots;
     private final PublisherStore store;
     private final CapabilityContracts contracts;
@@ -165,6 +168,27 @@ public class McpRuntime {
     public boolean invocationGranted(View view, Tool tool) {
         var grant = permissions(view, tool);
         return grant.use() && (readOnly(view, tool) || grant.scope().maySubmitWrite());
+    }
+
+    /** Return project keys for the two fixed-account Jira reads, or null when the tool has no directory. */
+    public List<String> jiraProjectGrants(View view, Tool tool) {
+        if (!(tool.key().equals("get_jira_issue") && tool.operation().equals("jira_issue_read"))
+                && !(tool.key().equals("list_jira_issues") && tool.operation().equals("jira_issue_list"))) {
+            return null;
+        }
+        var grant = permissions(view, tool);
+        if (!grant.discover() || !grant.use()) {
+            return null;
+        }
+        var operation = catalog.find(view.tenant(), tool.operation());
+        if (operation.definition().writes() || operation.delegated()) {
+            return null;
+        }
+        var assetRule = tool.inputSchema().path("properties").path("asset_id");
+        return grant.scope().allowedAssets().stream()
+                .filter(project -> JIRA_PROJECT.matcher(project).matches())
+                .filter(project -> Contracts.conformsScalar(assetRule, TextNode.valueOf(project)))
+                .sorted().toList();
     }
 
     public EmployeeAccounts.Consent delegation(View view, String name, EmployeeAccounts.Action action, String state, String code) {

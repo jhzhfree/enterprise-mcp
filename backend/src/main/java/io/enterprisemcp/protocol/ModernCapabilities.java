@@ -28,6 +28,8 @@ import static io.modelcontextprotocol.modern.McpSchema.*;
 final class ModernCapabilities implements McpFeature {
     static final String VIEW = ModernCapabilities.class.getName() + ".view";
     private static final String INVOCATION_GRANT = "io.enterprisemcp/invocationGranted";
+    private static final String INCLUDE_JIRA_PROJECTS = "io.enterprisemcp/includeJiraProjectGrants";
+    private static final String JIRA_PROJECT_GRANTS = "io.enterprisemcp/jiraProjectGrants";
     private final ObjectMapper mapper;
     private final McpRuntime runtime;
 
@@ -69,12 +71,13 @@ final class ModernCapabilities implements McpFeature {
         return switch (method) {
             case METHOD_TOOLS_LIST -> {
                 var page = runtime.discover(view, Kind.TOOL, cursor(params));
+                boolean includeJiraProjects = params.path("_meta").path(INCLUDE_JIRA_PROJECTS).booleanValue();
                 yield ListToolsResult.builder(page.items().stream().map(Tool.class::cast)
                         .map(tool -> McpSchema.Tool.builder(tool.key(), schema(tool.inputSchema()))
                                 .title(tool.title()).description(tool.description()).outputSchema(schema(tool.outputSchema()))
                                 .annotations(ToolAnnotations.builder().readOnlyHint(runtime.readOnly(view, tool)).destructiveHint(false)
                                         .idempotentHint(true).openWorldHint(true).build())
-                                .meta(Map.of(INVOCATION_GRANT, runtime.invocationGranted(view, tool))).build())
+                                .meta(toolMetadata(view, tool, includeJiraProjects)).build())
                         .toList()).nextCursor(page.nextCursor()).ttlMs(0).cacheScope(CacheScope.PRIVATE).build();
             }
             case METHOD_TOOLS_CALL -> call(view, required(params, "name", 64), arguments(params));
@@ -112,6 +115,17 @@ final class ModernCapabilities implements McpFeature {
             }
             default -> throw new McpException(-32601, "Method not found.");
         };
+    }
+
+    private Map<String, Object> toolMetadata(View view, Tool tool, boolean includeJiraProjects) {
+        boolean invocationGranted = runtime.invocationGranted(view, tool);
+        if (includeJiraProjects && invocationGranted) {
+            var projects = runtime.jiraProjectGrants(view, tool);
+            if (projects != null) {
+                return Map.of(INVOCATION_GRANT, true, JIRA_PROJECT_GRANTS, projects);
+            }
+        }
+        return Map.of(INVOCATION_GRANT, invocationGranted);
     }
 
     private CallToolResult call(View view, String name, JsonNode args) {
