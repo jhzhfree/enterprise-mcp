@@ -1124,6 +1124,66 @@ class PublisherFlowTest {
     }
 
     @Test
+    void modernSubmitRegistersOnlyEvenWhenConcurrentRetriesFindAnApprovedWrite() throws Exception {
+        String service = slug("submit-only");
+        setupDraft(author, service, "guide", List.of(writeTool()));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        grant(author, service, agent, List.of(scope("TOOL", WRITE_TOOL, ASSET)));
+        var arguments = writeArgs();
+        int visits = demo.requestCount();
+        int calls = demo.writeCount();
+        assertThat(submitOnly(service, agent, arguments).path("code").asText())
+                .isEqualTo("CAPABILITY_UNAVAILABLE");
+        assertThat(writeRows(service).path("items")).isEmpty();
+
+        grant(author, service, agent, List.of(writeScope()));
+        var pending = submitOnly(service, agent, arguments);
+        assertThat(pending.path("state").asText()).isEqualTo("PENDING");
+        assertThat(submitOnly(service, agent, arguments)).isEqualTo(pending);
+        var changed = new java.util.HashMap<>(arguments);
+        changed.put("note", "Different work");
+        assertThat(submitOnly(service, agent, changed).path("code").asText()).isEqualTo("WRITE_KEY_CONFLICT");
+        var rows = writeRows(service).path("items");
+        assertThat(rows).hasSize(1);
+        var row = rows.get(0);
+        String id = row.path("id").asText();
+        assertThat(pending.path("id").asText()).isEqualTo(id);
+        data(reviewer, "POST", MANAGE + service + "/write-requests/" + id + "/decision", reviewWrite(row), 200);
+
+        try (var threads = Executors.newFixedThreadPool(2)) {
+            var first = threads.submit(() -> submitOnly(service, agent, arguments));
+            var second = threads.submit(() -> submitOnly(service, agent, arguments));
+            for (var approved : List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS))) {
+                assertThat(approved.path("state").asText()).isEqualTo("APPROVED");
+                assertThat(approved.path("id").asText()).isEqualTo(id);
+            }
+        }
+        assertThat(demo.requestCount()).isEqualTo(visits);
+        assertThat(demo.writeCount()).isEqualTo(calls);
+        var result = call(port, "acme", service, agent.secret(), WRITE_TOOL, arguments);
+        assertThat(result.path("structuredContent").path("maintenance_id").asText()).isEqualTo(id);
+        assertThat(submitOnly(service, agent, arguments).path("state").asText()).isEqualTo("SUCCEEDED");
+        assertThat(demo.writeCount()).isEqualTo(calls + 1);
+    }
+
+    private JsonNode submitOnly(String service, Agent agent, Map<String, Object> arguments) throws Exception {
+        String method = "io.enterprisemcp/writeRequests/submit";
+        String version = "2026-07-28";
+        var params = Map.of("name", WRITE_TOOL, "arguments", arguments, "_meta", Map.of(
+                "io.modelcontextprotocol/protocolVersion", version,
+                "io.modelcontextprotocol/clientCapabilities", Map.of()));
+        var response = send(port, agent.secret(), "POST", "/mcp/acme/" + service + "/modern",
+                Map.of("jsonrpc", "2.0", "id", 1, "method", method, "params", params),
+                Map.of("Accept", "application/json, text/event-stream", "MCP-Protocol-Version", version,
+                        "Mcp-Method", method));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        var message = json(response);
+        assertThat(message.has("result")).as(message.toString()).isTrue();
+        return message.at("/result/structuredContent");
+    }
+
+    @Test
     void procurementWritesOnlyAfterIndependentApproval() throws Exception {
         var path = java.nio.file.Path.of("../docs/examples/procurement.capability.json");
         if (!java.nio.file.Files.exists(path)) {

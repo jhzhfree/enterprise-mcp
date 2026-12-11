@@ -43,6 +43,12 @@ sequenceDiagram
 
 调用方可用 `resources/read` 查询 `emp://write-requests/status?key=<原 request_key>`。`state=SUCCEEDED` 表示网关收到了符合合同的业务回执。使用 `receipt.outcome` 判断工单是否变更。若是 `STALE`，重新查询工单，确认新版本后使用新的请求键和新的审批。若网关返回 `WRITE_OUTCOME_UNKNOWN`，按原 `write_request_id` 与 OA 回执核对并对账。[状态与对账](integration.md#查询审批写入和对账状态)
 
+### 只提交审批和恢复提交
+
+支持现代 MCP 的调用方可通过 `io.enterprisemcp/writeRequests/submit` 单独提交审批。沿用 OA 服务 `/modern` 地址、受众和员工授权。请求的 `Mcp-Method` 与 JSON-RPC `method` 均为扩展方法，`params.name` 为 `process_oa_work_order`，`params.arguments` 为原工具输入，包含同一 `request_key`。协议版本和客户端能力按现代 MCP 请求传递。
+
+响应的 `result.structuredContent` 包含审批编号 `id`、`tool`、`asset` 和 `state`。网关按同一调用主体、服务和请求键在审批台账中查找。尚未受理时创建 `PENDING` 记录，重复提交原参数时返回原记录，修改参数返回 `WRITE_KEY_CONFLICT`。网关在审批台账事务中决定处理方式。补交已批准申请时返回 `APPROVED`，业务执行仍由获批后的 `tools/call` 触发。授权、委托账号和发布版本检查在提交时照常执行。旧版网关不支持此方法，部署时先更新网关再启用 Hub 的补交入口。
+
 ## OA 实现约定
 
 - 使用 HTTPS 并验证入口的调用方。网关请求带有 `X-EMP-Assertion` 和个人 `Authorization: Bearer`。适配器复核签名、短期有效期、租户、操作、工单和 `executionAccount`，再核验 Bearer 对应该账号。示例使用 `BusinessAdapter` 完成这些校验。

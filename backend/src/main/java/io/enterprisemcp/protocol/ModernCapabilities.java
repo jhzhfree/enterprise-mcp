@@ -27,6 +27,7 @@ import static io.modelcontextprotocol.modern.McpSchema.*;
 
 final class ModernCapabilities implements McpFeature {
     static final String VIEW = ModernCapabilities.class.getName() + ".view";
+    static final String WRITE_SUBMIT = "io.enterprisemcp/writeRequests/submit";
     private static final String INVOCATION_GRANT = "io.enterprisemcp/invocationGranted";
     private static final String INCLUDE_JIRA_PROJECTS = "io.enterprisemcp/includeJiraProjectGrants";
     private static final String JIRA_PROJECT_GRANTS = "io.enterprisemcp/jiraProjectGrants";
@@ -41,7 +42,7 @@ final class ModernCapabilities implements McpFeature {
     @Override
     public Set<String> methods() {
         return Set.of(METHOD_TOOLS_LIST, METHOD_TOOLS_CALL, METHOD_RESOURCES_LIST, METHOD_RESOURCES_TEMPLATES_LIST,
-                METHOD_RESOURCES_READ, METHOD_PROMPTS_LIST, METHOD_PROMPTS_GET);
+                METHOD_RESOURCES_READ, METHOD_PROMPTS_LIST, METHOD_PROMPTS_GET, WRITE_SUBMIT);
     }
 
     @Override
@@ -80,7 +81,8 @@ final class ModernCapabilities implements McpFeature {
                                 .meta(toolMetadata(view, tool, includeJiraProjects)).build())
                         .toList()).nextCursor(page.nextCursor()).ttlMs(0).cacheScope(CacheScope.PRIVATE).build();
             }
-            case METHOD_TOOLS_CALL -> call(view, required(params, "name", 64), arguments(params));
+            case METHOD_TOOLS_CALL, WRITE_SUBMIT -> call(view, required(params, "name", 64), arguments(params),
+                    WRITE_SUBMIT.equals(method));
             case METHOD_RESOURCES_LIST -> {
                 var page = runtime.discover(view, Kind.RESOURCE, cursor(params));
                 yield ListResourcesResult.builder(page.items().stream().map(Resource.class::cast)
@@ -128,9 +130,9 @@ final class ModernCapabilities implements McpFeature {
         return Map.of(INVOCATION_GRANT, invocationGranted);
     }
 
-    private CallToolResult call(View view, String name, JsonNode args) {
+    private CallToolResult call(View view, String name, JsonNode args, boolean submitOnly) {
         try {
-            var result = runtime.call(view, name, args);
+            var result = submitOnly ? runtime.submitWrite(view, name, args) : runtime.call(view, name, args);
             return CallToolResult.builder().addContent(TextContent.builder(result.toString()).build())
                     .isError(false).structuredContent(result).build();
         } catch (Problem e) {

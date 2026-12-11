@@ -86,7 +86,16 @@ public class McpRuntime {
     }
 
     public JsonNode call(View view, String name, JsonNode arguments) {
+        return call(view, name, arguments, false);
+    }
+
+    public JsonNode submitWrite(View view, String name, JsonNode arguments) {
+        return call(view, name, arguments, true);
+    }
+
+    private JsonNode call(View view, String name, JsonNode arguments, boolean submitOnly) {
         long start = System.nanoTime();
+        String action = submitOnly ? "MCP_WRITE_SUBMIT" : "MCP_CALL";
         String target = "";
         String connection = null;
         try {
@@ -103,16 +112,20 @@ public class McpRuntime {
                     throw Problem.unavailable();
                 }
                 accounts.maintain(view.request(), connection, normalized.path("asset_id").textValue());
-                result = writes.invoke(view, operation, tool, normalized);
+                result = submitOnly ? writes.submit(view, operation, tool, normalized)
+                        : writes.invoke(view, operation, tool, normalized);
             } else {
-                audit(view, "MCP_CALL", target, "STARTED", start);
+                if (submitOnly) {
+                    throw Problem.unavailable();
+                }
+                audit(view, action, target, "STARTED", start);
                 result = readUpstream(view, operation, normalized, tool.outputSchema(), start);
             }
-            audit(view, "MCP_CALL", target, "OK", start);
+            audit(view, action, target, "OK", start);
             auditConnection(view, connection, "OK", start);
             return result;
         } catch (Problem e) {
-            audit(view, "MCP_CALL", target, e.code(), start);
+            audit(view, action, target, e.code(), start);
             auditConnection(view, connection, e.code(), start);
             throw e;
         }

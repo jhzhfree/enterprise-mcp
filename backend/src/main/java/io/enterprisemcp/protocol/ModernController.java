@@ -107,7 +107,9 @@ public class ModernController {
         @Override
         public Mono<McpTransportResponse> handleBlocking(McpTransportContext context, JSONRPCRequest request) {
             return Mono.defer(() -> {
-                View view = open(context, LegacyController.auditAction(request.method()));
+                String action = ModernCapabilities.WRITE_SUBMIT.equals(request.method())
+                        ? "MCP_WRITE_SUBMIT" : LegacyController.auditAction(request.method());
+                View view = open(context, action);
                 return server.handleBlocking(context.putAll(Map.of(ModernCapabilities.VIEW, view)), request)
                         .map(result -> publishMetadata(view, request.method(), result));
             });

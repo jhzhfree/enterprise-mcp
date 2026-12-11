@@ -54,7 +54,7 @@ public class WriteLedger {
     }
 
     @Transactional
-    public Reservation reserve(View view, Operation operation, Tool tool, JsonNode arguments) {
+    public Reservation reserve(View view, Operation operation, Tool tool, JsonNode arguments, boolean executeApproved) {
         payloads.requireEnabled();
         String key = arguments.path("request_key").textValue();
         if (!Checks.uuid(key)) {
@@ -100,6 +100,9 @@ public class WriteLedger {
                         && (!sameConnectionEpoch(request, connectionState)
                                 || !accounts.matches(view.request(), request, asset, true)))) {
             throw stale();
+        }
+        if (!executeApproved) {
+            return new Reservation(request, null, null, null);
         }
         if (request.state() == State.APPROVED) {
             var execution = operation.delegated() ? accounts.resolve(view.request(), connectionKey, asset, true) : null;

@@ -1,6 +1,7 @@
 package io.enterprisemcp.runtime;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.enterprisemcp.domain.Models.Tool;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.runtime.OperationCatalog.Operation;
@@ -22,8 +23,14 @@ class ApprovedWrites {
         return ledger.status(view, key, receiptSchema);
     }
 
+    JsonNode submit(View view, Operation operation, Tool tool, JsonNode arguments) {
+        var request = ledger.reserve(view, operation, tool, arguments, false).request();
+        return JsonNodeFactory.instance.objectNode().put("id", request.id()).put("tool", request.tool())
+                .put("asset", arguments.path("asset_id").textValue()).put("state", request.state().name());
+    }
+
     JsonNode invoke(View view, Operation operation, Tool tool, JsonNode arguments) {
-        var reservation = ledger.reserve(view, operation, tool, arguments);
+        var reservation = ledger.reserve(view, operation, tool, arguments, true);
         var request = reservation.request();
         if (reservation.previousResult() != null) {
             return reservation.previousResult();
