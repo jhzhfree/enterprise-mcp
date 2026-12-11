@@ -1485,6 +1485,10 @@ class PublisherFlowTest {
         assertThat(writeStatusReply(service, colleague, key).at("/error/code").intValue()).isEqualTo(-32002);
         assertThat(writeResourceReply(service, colleague, "timeline", key).at("/error/code").intValue()).isEqualTo(-32002);
         assertThat(writeStatus(service, submitter, key).path("state").textValue()).isEqualTo("PENDING");
+        String reconcileMethod = "io.enterprisemcp/writeRequests/requestReconciliation";
+        var input = Map.<String, Object>of("name", WRITE_TOOL, "request_key", key, "asset_id", ASSET);
+        assertThat(modernWrite(service, submitter, reconcileMethod, input).path("code").asText())
+                .isEqualTo("WRITE_RECONCILIATION_NOT_NEEDED");
         data(reviewer, "POST", path + "/decision", reviewWrite(request), 200);
         assertThat(writeStatus(service, submitter, key).path("state").textValue()).isEqualTo("APPROVED");
         assertThat(demo.writeCount()).isEqualTo(before);
@@ -1492,6 +1496,23 @@ class PublisherFlowTest {
         demo.loseNextWriteReply();
         call(port, "acme", service, submitter.secret(), WRITE_TOOL, arguments);
         assertThat(writeStatus(service, submitter, key).path("state").textValue()).isEqualTo("UNKNOWN");
+        assertThat(modernWrite(service, colleague, reconcileMethod, input).path("code").asText())
+                .isEqualTo("CAPABILITY_UNAVAILABLE");
+        String requestedAt;
+        try (var requests = Executors.newFixedThreadPool(2)) {
+            var first = requests.submit(() -> modernWrite(service, submitter, reconcileMethod, input));
+            var second = requests.submit(() -> modernWrite(service, submitter, reconcileMethod, input));
+            var requested = first.get(10, TimeUnit.SECONDS);
+            assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(requested);
+            assertThat(requested.path("state").asText()).isEqualTo("UNKNOWN");
+            assertThat(requested.path("id")).isEqualTo(request.path("id"));
+            requestedAt = requested.path("reconciliation_requested_at").asText();
+            assertThat(Instant.parse(requestedAt)).isBeforeOrEqualTo(Instant.now());
+        }
+        var queued = data(reviewer, "GET", "/write-queue?queue=RECONCILE&service=" + service, null, 200);
+        assertThat(Instant.parse(queued.at("/items/0/request/reconciliationRequestedAt").asText()))
+                .isEqualTo(Instant.parse(requestedAt));
+        assertThat(demo.writeCount()).isEqualTo(before + 1);
         data(reviewer, "POST", path + "/reconciliation", Map.of("outcome", "APPLIED",
                 "evidence", "Private operator evidence"), 200);
         var status = writeStatus(service, submitter, key);
@@ -1501,8 +1522,13 @@ class PublisherFlowTest {
         assertThat(status.path("id").textValue()).isEqualTo(request.path("id").textValue());
         assertThat(status.toString()).doesNotContain("Private operator evidence", "reviewNote", "payloadHash");
         assertThat(status.path("receipt").isNull()).isTrue();
+        assertThat(status.path("reconciliation_requested_at").asText()).isEqualTo(requestedAt);
+        var repeated = modernWrite(service, submitter, reconcileMethod, input);
+        assertThat(repeated.path("reconciliation_requested_at").asText()).isEqualTo(requestedAt);
+        assertThat(repeated.path("state").asText()).isEqualTo("RECONCILED");
+        assertThat(repeated.path("reconciliation").asText()).isEqualTo("APPLIED");
         assertThat(timelineEvents(service, submitter, key)).containsExactly(
-                "SUBMITTED", "APPROVED", "EXECUTION_STARTED", "OUTCOME_UNKNOWN", "RECONCILED_APPLIED");
+                "SUBMITTED", "APPROVED", "EXECUTION_STARTED", "OUTCOME_UNKNOWN", "RECONCILIATION_REQUESTED", "RECONCILED_APPLIED");
         assertThat(demo.writeCount()).isEqualTo(before + 1);
 
         var narrower = new java.util.HashMap<>(writeScope());
@@ -1510,6 +1536,8 @@ class PublisherFlowTest {
         grant(author, service, submitter, List.of(narrower));
         assertThat(writeStatusReply(service, submitter, key).at("/error/code").intValue()).isEqualTo(-32002);
         assertThat(writeResourceReply(service, submitter, "timeline", key).at("/error/code").intValue()).isEqualTo(-32002);
+        assertThat(modernWrite(service, submitter, reconcileMethod, input).path("code").asText())
+                .isEqualTo("CAPABILITY_UNAVAILABLE");
     }
 
     @Test

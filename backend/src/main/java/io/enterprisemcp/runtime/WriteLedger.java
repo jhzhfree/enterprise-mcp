@@ -1,5 +1,6 @@
 package io.enterprisemcp.runtime;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.enterprisemcp.config.JsonSupport;
 import io.enterprisemcp.domain.Checks;
@@ -27,7 +28,8 @@ public class WriteLedger {
     private static final String RESULT = "result";
 
     public record Detail(WriteRequest request, JsonNode arguments) {}
-    record Status(String id, String tool, String asset, String state, Outcome reconciliation, JsonNode receipt) {}
+    record Status(String id, String tool, String asset, String state, Outcome reconciliation, JsonNode receipt,
+                  @JsonProperty("reconciliation_requested_at") String reconciliationRequestedAt) {}
     private record TimelineEvent(String event, String at) {}
     private record Timeline(String id, String tool, String asset, List<TimelineEvent> events) {}
     private record AuthorizedWrite(WriteRequest request, String asset, JsonNode schema) {}
@@ -147,7 +149,9 @@ public class WriteLedger {
         if (receipt != null && !Contracts.conforms(authorized.schema(), receipt)) {
             receipt = null;
         }
-        return json.write(new Status(request.id(), request.tool(), asset, state, request.reconciliation(), receipt));
+        var requestedAt = request.reconciliationRequestedAt();
+        return json.write(new Status(request.id(), request.tool(), asset, state, request.reconciliation(), receipt,
+                requestedAt == null ? null : requestedAt.toString()));
     }
 
     @Transactional(readOnly = true)
@@ -171,6 +175,7 @@ public class WriteLedger {
             case "WRITE_EXECUTE/STARTED" -> "EXECUTION_STARTED";
             case "WRITE_EXECUTE/SUCCEEDED" -> "RECEIPT_RECORDED";
             case "WRITE_EXECUTE/UNKNOWN" -> "OUTCOME_UNKNOWN";
+            case "WRITE_RECONCILE_REQUEST/REQUESTED" -> "RECONCILIATION_REQUESTED";
             case "WRITE_RECONCILE/APPLIED" -> "RECONCILED_APPLIED";
             case "WRITE_RECONCILE/NOT_APPLIED" -> "RECONCILED_NOT_APPLIED";
             case "WRITE_WITHDRAW/WITHDRAWN" -> "WITHDRAWN";
@@ -182,6 +187,35 @@ public class WriteLedger {
     @Transactional
     public WriteRequest withdraw(View view, String key, String tool, String asset,
                                  BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
+        var request = lockOwnedWrite(view, key, tool, asset, receiptSchema);
+        if (request.state() == State.WITHDRAWN) {
+            return request;
+        }
+        if (request.state() != State.PENDING && request.state() != State.APPROVED) {
+            throw new Problem(409, "WRITE_WITHDRAWAL_CONFLICT", "Only pending or approved requests can be withdrawn.");
+        }
+        requests.withdraw(view.tenant(), view.slug(), request.id());
+        audit(view.request(), view.slug(), request, "WRITE_WITHDRAW", "WITHDRAWN");
+        return requests.get(view.tenant(), view.slug(), request.id(), false).request();
+    }
+
+    @Transactional
+    public WriteRequest requestReconciliation(View view, String key, String tool, String asset,
+                                              BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
+        var request = lockOwnedWrite(view, key, tool, asset, receiptSchema);
+        if (request.reconciliationRequestedAt() != null) {
+            return request;
+        }
+        if (request.state() != State.UNKNOWN) {
+            throw new Problem(409, "WRITE_RECONCILIATION_NOT_NEEDED", "Only an uncertain write can be flagged for reconciliation.");
+        }
+        requests.requestReconciliation(view.tenant(), view.slug(), request.id());
+        audit(view.request(), view.slug(), request, "WRITE_RECONCILE_REQUEST", "REQUESTED");
+        return requests.get(view.tenant(), view.slug(), request.id(), false).request().at(clock.instant());
+    }
+
+    private WriteRequest lockOwnedWrite(View view, String key, String tool, String asset,
+                                       BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
         if (!Checks.uuid(key) || !Checks.asset(asset)) {
             throw Problem.unavailable();
         }
@@ -195,15 +229,7 @@ public class WriteLedger {
         if (!request.tool().equals(tool) || !authorized.asset().equals(asset)) {
             throw Problem.unavailable();
         }
-        if (request.state() == State.WITHDRAWN) {
-            return request;
-        }
-        if (request.state() != State.PENDING && request.state() != State.APPROVED) {
-            throw new Problem(409, "WRITE_WITHDRAWAL_CONFLICT", "Only pending or approved requests can be withdrawn.");
-        }
-        requests.withdraw(view.tenant(), view.slug(), request.id());
-        audit(view.request(), view.slug(), request, "WRITE_WITHDRAW", "WITHDRAWN");
-        return requests.get(view.tenant(), view.slug(), request.id(), false).request();
+        return request;
     }
 
     private AuthorizedWrite authorize(View view, WriteRequestStore.Stored stored,

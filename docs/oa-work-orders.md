@@ -65,6 +65,14 @@ Flyway V18 为现有审批台账增加 `WITHDRAWN` 状态。启用 Hub 的撤回
 
 Flyway V19 为现有审计表增加审批时间线索引。查询可使用已有生命周期审计记录。
 
+### 员工请求对账
+
+调用方可在同一 `/modern` 地址调用 `io.enterprisemcp/writeRequests/requestReconciliation`，使用该值作为 `Mcp-Method` 和 JSON-RPC `method`，并在 `params` 中传入 `name`、`request_key` 和 `asset_id`。网关复核原提交主体、原工具和资产的当前授权。结果处于 `UNKNOWN` 时登记首次请求，其他状态在没有登记记录时返回 `WRITE_RECONCILIATION_NOT_NEEDED`。
+
+成功结果的 `structuredContent` 包含原审批编号、状态和 UTC 时间 `reconciliation_requested_at`。相同申请的重试返回原时间与最新状态。`resources/read` 状态资源也会返回登记时间；时间线包含 `RECONCILIATION_REQUESTED`。网关审计记录 `WRITE_RECONCILE_REQUEST`，审核人可在现有待对账队列和详情中看到该标记。OA 的业务结果仍由审核人核实后登记。
+
+Flyway V20 在审批台账中增加可空登记时间。旧申请在升级后的第一次有效请求时写入此时间。
+
 ## OA 实现约定
 
 - 使用 HTTPS 并验证入口的调用方。网关请求带有 `X-EMP-Assertion` 和个人 `Authorization: Bearer`。适配器复核签名、短期有效期、租户、操作、工单和 `executionAccount`，再核验 Bearer 对应该账号。示例使用 `BusinessAdapter` 完成这些校验。

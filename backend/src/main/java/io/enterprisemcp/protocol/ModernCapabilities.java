@@ -30,6 +30,7 @@ final class ModernCapabilities implements McpFeature {
     static final String VIEW = ModernCapabilities.class.getName() + ".view";
     static final String WRITE_SUBMIT = "io.enterprisemcp/writeRequests/submit";
     static final String WRITE_WITHDRAW = "io.enterprisemcp/writeRequests/withdraw";
+    static final String WRITE_RECONCILIATION_REQUEST = "io.enterprisemcp/writeRequests/requestReconciliation";
     private static final String INVOCATION_GRANT = "io.enterprisemcp/invocationGranted";
     private static final String INCLUDE_JIRA_PROJECTS = "io.enterprisemcp/includeJiraProjectGrants";
     private static final String JIRA_PROJECT_GRANTS = "io.enterprisemcp/jiraProjectGrants";
@@ -44,7 +45,8 @@ final class ModernCapabilities implements McpFeature {
     @Override
     public Set<String> methods() {
         return Set.of(METHOD_TOOLS_LIST, METHOD_TOOLS_CALL, METHOD_RESOURCES_LIST, METHOD_RESOURCES_TEMPLATES_LIST,
-                METHOD_RESOURCES_READ, METHOD_PROMPTS_LIST, METHOD_PROMPTS_GET, WRITE_SUBMIT, WRITE_WITHDRAW);
+                METHOD_RESOURCES_READ, METHOD_PROMPTS_LIST, METHOD_PROMPTS_GET, WRITE_SUBMIT, WRITE_WITHDRAW,
+                WRITE_RECONCILIATION_REQUEST);
     }
 
     @Override
@@ -87,6 +89,8 @@ final class ModernCapabilities implements McpFeature {
             case WRITE_SUBMIT -> toolResult(() -> runtime.submitWrite(view, required(params, "name", 64), arguments(params)));
             case WRITE_WITHDRAW -> toolResult(() -> runtime.withdrawWrite(view, required(params, "name", 64),
                     required(params, "request_key", 36), required(params, "asset_id", 64)));
+            case WRITE_RECONCILIATION_REQUEST -> toolResult(() -> runtime.requestWriteReconciliation(
+                    view, required(params, "name", 64), required(params, "request_key", 36), required(params, "asset_id", 64)));
             case METHOD_RESOURCES_LIST -> {
                 var page = runtime.discover(view, Kind.RESOURCE, cursor(params));
                 yield ListResourcesResult.builder(page.items().stream().map(Resource.class::cast)

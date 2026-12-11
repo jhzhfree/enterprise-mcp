@@ -20,7 +20,7 @@ class WriteRequestStore {
     private static final String SUMMARY = """
             seq,id,subject,tool,operation,release_id,activation_epoch,policy_epoch,payload_hash,state,reviewer,
             review_note,reconciled_by,reconciliation,reconciliation_note,created_at,expires_at,updated_at,started_at,
-            connection_key,connection_epoch,employee_grant_id,employee_principal,execution_account
+            connection_key,connection_epoch,employee_grant_id,employee_principal,execution_account,reconciliation_requested_at
             """;
     private final JdbcTemplate jdbc;
 
@@ -139,6 +139,14 @@ class WriteRequestStore {
                 """, reviewer, disposition.name(), note, tenant, service, id));
     }
 
+    void requestReconciliation(String tenant, String service, String id) {
+        changed(jdbc.update("""
+                UPDATE emp_write_request SET reconciliation_requested_at=UTC_TIMESTAMP(6)
+                WHERE tenant=? AND service=? AND id=? AND reconciliation_requested_at IS NULL
+                    AND state IN ('UNKNOWN','EXECUTING')
+                """, tenant, service, id));
+    }
+
     private Stored stored(ResultSet rs, int row) throws SQLException {
         return new Stored(summary(rs, row), rs.getBytes("arguments_encrypted"), rs.getBytes("result_encrypted"));
     }
@@ -152,7 +160,8 @@ class WriteRequestStore {
                 outcome == null ? null : Outcome.valueOf(outcome), rs.getString("reconciliation_note"), time(rs, "created_at"),
                 time(rs, "expires_at"), time(rs, "updated_at"), time(rs, "started_at"),
                 rs.getString("connection_key"), rs.getLong("connection_epoch"),
-                rs.getString("employee_grant_id"), rs.getString("employee_principal"), rs.getString("execution_account"));
+                rs.getString("employee_grant_id"), rs.getString("employee_principal"), rs.getString("execution_account"),
+                time(rs, "reconciliation_requested_at"));
     }
 
     private static Instant time(ResultSet rs, String column) throws SQLException {

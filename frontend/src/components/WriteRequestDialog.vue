@@ -62,6 +62,7 @@ async function apply(route: string, form: object, message: string) {
         <div v-if="current.request.executionAccount"><dt>业务执行账号</dt><dd><code>{{ current.request.executionAccount }}</code></dd></div>
         <div><dt>提交主体</dt><dd>{{ current.request.subject }}</dd></div>
         <div><dt>失效时间 (UTC)</dt><dd>{{ timeLabel(current.request.expiresAt) }}</dd></div>
+        <div v-if="current.request.reconciliationRequestedAt"><dt>员工请求对账 (UTC)</dt><dd>{{ timeLabel(current.request.reconciliationRequestedAt) }}</dd></div>
         <div class="full-width"><dt>请求标识</dt><dd><code>{{ current.request.id }}</code></dd></div>
       </dl>
       <div v-if="current.arguments" class="snapshot-json"><h3>执行参数</h3><pre>{{ JSON.stringify(current.arguments, null, 2) }}</pre></div>

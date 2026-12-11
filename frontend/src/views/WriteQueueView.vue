@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import { ClipboardCheck } from '@lucide/vue'
 import { type Api, describeError } from '../api'
 import WriteRequestDialog from '../components/WriteRequestDialog.vue'
-import { type Page, type WriteRequest, timeLabel, writeStateNames, writeStateTone } from '../types'
+import { type Page, type WriteRequest, timeLabel } from '../types'
 
 const props = defineProps<{ api: Api }>()
 const queues = { REVIEW: '待审核', RECONCILE: '待对账' } as const
@@ -89,7 +89,10 @@ onMounted(() => load())
           <td><code>{{ service }}</code></td>
           <td><strong>{{ request.tool }}</strong><code class="block muted">{{ request.id }}</code></td>
           <td>{{ request.subject }}</td>
-          <td>{{ timeLabel(request.createdAt) }}</td>
+          <td>
+            {{ timeLabel(request.createdAt) }}
+            <span v-if="request.reconciliationRequestedAt" class="block muted">员工请求对账 · {{ timeLabel(request.reconciliationRequestedAt) }}</span>
+          </td>
           <td><button type="button" class="text-button" :disabled="loading" @click="inspect({ service, request })">打开申请</button></td>
         </tr></tbody>
       </table>

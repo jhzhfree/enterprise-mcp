@@ -2,6 +2,7 @@ package io.enterprisemcp.runtime;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.enterprisemcp.domain.Models.Tool;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.runtime.OperationCatalog.Operation;
@@ -36,7 +37,17 @@ class ApprovedWrites {
         return summary(ledger.withdraw(view, key, tool, asset, receiptSchema), asset);
     }
 
-    private JsonNode summary(WriteRequest request, String asset) {
+    JsonNode requestReconciliation(View view, String key, String tool, String asset,
+                                   BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
+        var request = ledger.requestReconciliation(view, key, tool, asset, receiptSchema);
+        var result = summary(request, asset).put("reconciliation_requested_at", request.reconciliationRequestedAt().toString());
+        if (request.reconciliation() != null) {
+            result.put("reconciliation", request.reconciliation().name());
+        }
+        return result;
+    }
+
+    private ObjectNode summary(WriteRequest request, String asset) {
         return JsonNodeFactory.instance.objectNode().put("id", request.id()).put("tool", request.tool())
                 .put("asset", asset).put("state", request.state().name());
     }

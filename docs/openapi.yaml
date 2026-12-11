@@ -3504,6 +3504,7 @@ components:
           - UNKNOWN
           - RECONCILED
           - EXPIRED
+          - WITHDRAWN
         reviewer:
           oneOf:
           - type: string
@@ -3529,6 +3530,12 @@ components:
           - type: string
             maxLength: 400
           - type: 'null'
+        reconciliationRequestedAt:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: 员工首次请求对账的时间。
         createdAt:
           type: string
           format: date-time

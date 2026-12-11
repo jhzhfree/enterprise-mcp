@@ -110,6 +110,7 @@ public class ModernController {
                 String action = switch (request.method()) {
                     case ModernCapabilities.WRITE_SUBMIT -> "MCP_WRITE_SUBMIT";
                     case ModernCapabilities.WRITE_WITHDRAW -> "WRITE_WITHDRAW";
+                    case ModernCapabilities.WRITE_RECONCILIATION_REQUEST -> "WRITE_RECONCILE_REQUEST";
                     default -> LegacyController.auditAction(request.method());
                 };
                 View view = open(context, action);

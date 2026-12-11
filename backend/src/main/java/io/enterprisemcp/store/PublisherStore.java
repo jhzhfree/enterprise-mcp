@@ -347,7 +347,7 @@ public class PublisherStore {
         return jdbc.query("""
                 SELECT action,result,created_at FROM emp_audit
                 WHERE tenant=? AND service=? AND target=? AND release_id=?
-                  AND action IN ('WRITE_REQUEST','WRITE_REVIEW','WRITE_EXECUTE','WRITE_RECONCILE','WRITE_WITHDRAW')
+                  AND action IN ('WRITE_REQUEST','WRITE_REVIEW','WRITE_EXECUTE','WRITE_RECONCILE','WRITE_WITHDRAW','WRITE_RECONCILE_REQUEST')
                 ORDER BY id LIMIT 16
                 """, (rs, row) -> new WriteAuditEntry(rs.getString("action"), rs.getString("result"),
                 time(rs, "created_at")), tenant, service, writeId, release);

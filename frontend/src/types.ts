@@ -230,6 +230,7 @@ export interface WriteRequest {
   expiresAt: string
   updatedAt: string
   startedAt: string | null
+  reconciliationRequestedAt?: string | null
 }
 
 export interface WriteDetail {
