@@ -268,12 +268,14 @@ public class WriteLedger {
         return new Page<>(items, rows.size() > limit ? items.getLast().cursor() : null);
     }
 
-    public Page<QueueItem> queue(RequestContext request, Queue queue, String service, long before, int limit) {
+    public Page<QueueItem> queue(RequestContext request, Queue queue, String service, boolean requestedOnly,
+                                long before, int limit) {
         request.actor().require(Role.REVIEWER);
         Checks.demand(queue != null && before > 0 && limit > 0 && limit <= 100, "Invalid write queue page.");
         Checks.demand(service == null || Checks.slug(service), "Invalid service filter.");
+        Checks.demand(!requestedOnly || queue == Queue.RECONCILE, "Employee requests can only filter the reconciliation queue.");
         Instant asOf = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        List<QueueItem> rows = requests.queue(request.actor().tenant(), queue, service, before, limit + 1, asOf);
+        List<QueueItem> rows = requests.queue(request.actor().tenant(), queue, service, requestedOnly, before, limit + 1, asOf);
         if (rows.size() <= limit) {
             return new Page<>(rows, null);
         }

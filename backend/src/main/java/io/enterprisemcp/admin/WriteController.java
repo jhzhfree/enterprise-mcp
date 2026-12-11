@@ -24,9 +24,11 @@ class WriteController {
     @GetMapping("/write-queue")
     AdminController.Envelope queue(HttpServletRequest request, @RequestParam Queue queue,
                                    @RequestParam(required = false) String service,
+                                   @RequestParam(defaultValue = "false") boolean requestedOnly,
                                    @RequestParam(defaultValue = "9223372036854775807") long before,
                                    @RequestParam(defaultValue = "50") int limit) {
-        return AdminController.answer(request, ledger.queue(AdminController.context(request), queue, service, before, limit));
+        return AdminController.answer(request, ledger.queue(AdminController.context(request), queue, service,
+                requestedOnly, before, limit));
     }
 
     @GetMapping(REQUESTS)

@@ -36,7 +36,8 @@ class WriteRequestStore {
                 """, this::summary, tenant, service, before, limit);
     }
 
-    List<QueueItem> queue(String tenant, Queue queue, String service, long before, int limit, Instant asOf) {
+    List<QueueItem> queue(String tenant, Queue queue, String service, boolean requestedOnly,
+                          long before, int limit, Instant asOf) {
         var sql = new StringBuilder("SELECT service," + SUMMARY + " FROM emp_write_request WHERE tenant=? AND seq<?");
         var parameters = new ArrayList<Object>(List.of(tenant, before));
         if (service != null) {
@@ -58,6 +59,9 @@ class WriteRequestStore {
         } else {
             sql.append(" AND state IN ('UNKNOWN','EXECUTING') AND (state='UNKNOWN' OR started_at<=?)");
             parameters.add(LocalDateTime.ofInstant(WriteRequest.executionCutoff(asOf), ZoneOffset.UTC));
+            if (requestedOnly) {
+                sql.append(" AND reconciliation_requested_at IS NOT NULL");
+            }
         }
         sql.append(" ORDER BY seq DESC LIMIT ?");
         parameters.add(limit);

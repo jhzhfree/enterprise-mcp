@@ -13,6 +13,8 @@ type QueueItem = { service: string; request: WriteRequest }
 const queue = ref<Queue>('REVIEW')
 const serviceFilter = ref('')
 const appliedService = ref('')
+const requestedOnly = ref(false)
+const appliedRequestedOnly = ref(false)
 const items = ref<QueueItem[]>([])
 const cursor = ref<string | null>(null)
 const selected = ref<QueueItem>()
@@ -23,6 +25,7 @@ const loading = ref(true)
 async function load(append = false) {
   const params = new URLSearchParams({ queue: queue.value })
   if (appliedService.value) params.set('service', appliedService.value)
+  if (queue.value === 'RECONCILE' && appliedRequestedOnly.value) params.set('requestedOnly', 'true')
   if (append && cursor.value) params.set('before', cursor.value)
   if (!append) {
     items.value = []
@@ -43,12 +46,17 @@ async function load(append = false) {
 
 function selectQueue(value: Queue) {
   queue.value = value
+  if (value === 'REVIEW') {
+    requestedOnly.value = false
+    appliedRequestedOnly.value = false
+  }
   notice.value = ''
   return load()
 }
 
 function search() {
   appliedService.value = serviceFilter.value
+  appliedRequestedOnly.value = requestedOnly.value
   notice.value = ''
   return load()
 }
@@ -78,6 +86,9 @@ onMounted(() => load())
       <label>服务标识
         <input v-model.trim="serviceFilter" :disabled="loading" pattern="[a-z][a-z0-9\-]{2,62}" maxlength="63" placeholder="全部服务" />
       </label>
+      <label v-if="queue === 'RECONCILE'" class="check-label">
+        <input v-model="requestedOnly" type="checkbox" :disabled="loading" /> 仅员工请求
+      </label>
       <button class="secondary" :disabled="loading">查询</button>
     </form>
     <p v-if="notice" class="success panel-message" role="status">{{ notice }}</p>
@@ -97,9 +108,9 @@ onMounted(() => load())
         </tr></tbody>
       </table>
     </div>
-    <div v-else-if="!error" class="empty"><ClipboardCheck :size="25" /><h3>{{ loading ? '正在加载…' : '暂无' + queues[queue] + '申请' }}</h3></div>
+    <div v-else-if="!error" class="empty"><ClipboardCheck :size="25" /><h3>{{ loading ? '正在加载…' : appliedRequestedOnly ? '暂无员工请求的待对账申请' : '暂无' + queues[queue] + '申请' }}</h3></div>
     <div v-if="cursor" class="panel-footer">
-      <button type="button" class="secondary" :disabled="loading || serviceFilter !== appliedService" @click="load(true)">加载更早申请</button>
+      <button type="button" class="secondary" :disabled="loading || serviceFilter !== appliedService || requestedOnly !== appliedRequestedOnly" @click="load(true)">加载更早申请</button>
     </div>
   </section>
   <WriteRequestDialog v-if="selected" :api="api" :service="selected.service" :request-id="selected.request.id" :reviewer="true"

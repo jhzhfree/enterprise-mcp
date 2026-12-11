@@ -73,6 +73,8 @@ Flyway V19 为现有审计表增加审批时间线索引。查询可使用已有
 
 Flyway V20 在审批台账中增加可空登记时间。旧申请在升级后的第一次有效请求时写入此时间。
 
+在 **跨服务审批 → 待对账** 勾选 **仅员工请求** 后点击 **查询**，按登记标记筛选本租户待对账记录。服务标识可同时使用。`GET /api/admin/v1/write-queue?queue=RECONCILE&requestedOnly=true` 在分页前应用同样的条件，续页沿用过滤参数。对账结论登记后，原记录在历史详情中仍可查看。
+
 ## OA 实现约定
 
 - 使用 HTTPS 并验证入口的调用方。网关请求带有 `X-EMP-Assertion` 和个人 `Authorization: Bearer`。适配器复核签名、短期有效期、租户、操作、工单和 `executionAccount`，再核验 Bearer 对应该账号。示例使用 `BusinessAdapter` 完成这些校验。

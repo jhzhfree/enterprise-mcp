@@ -1512,10 +1512,23 @@ class PublisherFlowTest {
         var queued = data(reviewer, "GET", "/write-queue?queue=RECONCILE&service=" + service, null, 200);
         assertThat(Instant.parse(queued.at("/items/0/request/reconciliationRequestedAt").asText()))
                 .isEqualTo(Instant.parse(requestedAt));
+        var unmarked = submitOnly(service, submitter, writeArgs());
+        String unmarkedId = unmarked.path("id").asText();
+        jdbc.update("UPDATE emp_write_request SET state='UNKNOWN' WHERE id=?", unmarkedId);
+        String page = "/write-queue?queue=RECONCILE&limit=1&service=" + service;
+        String filteredPage = page + "&requestedOnly=true";
+        assertThat(data(reviewer, "GET", page, null, 200).at("/items/0/request/id").asText()).isEqualTo(unmarkedId);
+        var filtered = data(reviewer, "GET", filteredPage, null, 200);
+        assertThat(filtered.at("/items/0/request/id")).isEqualTo(request.path("id"));
+        assertThat(filtered.path("nextCursor").isNull()).isTrue();
+        assertThat(data(novaReviewer, "GET", filteredPage, null, 200).path("items")).isEmpty();
+        request(port, author, "GET", API + filteredPage, null, 403);
+        request(port, reviewer, "GET", API + "/write-queue?queue=REVIEW&requestedOnly=true", null, 422);
         assertThat(demo.writeCount()).isEqualTo(before + 1);
         data(reviewer, "POST", path + "/reconciliation", Map.of("outcome", "APPLIED",
                 "evidence", "Private operator evidence"), 200);
         var status = writeStatus(service, submitter, key);
+        assertThat(data(reviewer, "GET", filteredPage, null, 200).path("items")).isEmpty();
         assertThat(status.path("state").textValue()).isEqualTo("RECONCILED");
         assertThat(status.path("tool").textValue()).isEqualTo(WRITE_TOOL);
         assertThat(status.path("reconciliation").textValue()).isEqualTo("APPLIED");
