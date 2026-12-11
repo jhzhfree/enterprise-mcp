@@ -83,6 +83,15 @@ class WriteRequestStore {
         return stored;
     }
 
+    String serviceFor(String tenant, String id) {
+        String service = first(jdbc.query("SELECT service FROM emp_write_request WHERE tenant=? AND id=?",
+                (rs, row) -> rs.getString("service"), tenant, id));
+        if (service == null) {
+            throw Problem.missing();
+        }
+        return service;
+    }
+
     Stored byKey(String tenant, String service, String subject, String key, boolean lock) {
         return first(jdbc.query("""
                 SELECT * FROM emp_write_request WHERE tenant=? AND service=? AND subject=? AND idempotency_key=?

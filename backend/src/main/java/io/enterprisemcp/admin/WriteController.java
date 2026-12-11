@@ -21,6 +21,12 @@ class WriteController {
     record Decision(String payloadHash, Boolean approve, String note) {}
     record Reconciliation(Outcome outcome, String evidence) {}
 
+    @GetMapping("/write-requests/{id}/reference")
+    AdminController.Envelope locate(HttpServletRequest request, @PathVariable String id) {
+        requireId(id);
+        return AdminController.answer(request, ledger.locate(AdminController.context(request), id));
+    }
+
     @GetMapping("/write-queue")
     AdminController.Envelope queue(HttpServletRequest request, @RequestParam Queue queue,
                                    @RequestParam(required = false) String service,

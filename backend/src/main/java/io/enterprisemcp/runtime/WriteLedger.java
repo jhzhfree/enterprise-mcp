@@ -28,6 +28,7 @@ public class WriteLedger {
     private static final String RESULT = "result";
 
     public record Detail(WriteRequest request, JsonNode arguments) {}
+    public record Reference(String service, String approvalId) {}
     record Status(String id, String tool, String asset, String state, Outcome reconciliation, JsonNode receipt,
                   @JsonProperty("expires_at") String expiresAt,
                   @JsonProperty("reconciliation_requested_at") String reconciliationRequestedAt) {}
@@ -284,6 +285,11 @@ public class WriteLedger {
             return new Page<>(rows, null);
         }
         return new Page<>(rows.subList(0, limit), rows.get(limit - 1).request().cursor());
+    }
+
+    public Reference locate(RequestContext actor, String id) {
+        actor.actor().require(Role.REVIEWER);
+        return new Reference(requests.serviceFor(actor.actor().tenant(), id), id);
     }
 
     public Detail detail(RequestContext actor, String service, String id) {

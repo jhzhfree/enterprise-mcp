@@ -1538,6 +1538,12 @@ class PublisherFlowTest {
                 "evidence", "Private operator evidence"), 200);
         var status = writeStatus(service, submitter, key);
         assertThat(data(reviewer, "GET", filteredPage, null, 200).path("items")).isEmpty();
+        String reference = "/write-requests/" + approvalId + "/reference";
+        assertThat(data(reviewer, "GET", reference, null, 200))
+                .isEqualTo(mapper.valueToTree(Map.of("service", service, "approvalId", approvalId)));
+        request(port, novaReviewer, "GET", API + reference, null, 404);
+        request(port, author, "GET", API + reference, null, 403);
+        request(port, reviewer, "GET", API + "/write-requests/invalid/reference", null, 404);
         assertThat(status.path("state").textValue()).isEqualTo("RECONCILED");
         assertThat(status.path("tool").textValue()).isEqualTo(WRITE_TOOL);
         assertThat(status.path("reconciliation").textValue()).isEqualTo("APPLIED");

@@ -19,7 +19,8 @@ const requestedOnly = ref(false)
 const appliedRequestedOnly = ref(false)
 const items = ref<QueueItem[]>([])
 const cursor = ref<string | null>(null)
-const selected = ref<QueueItem>()
+const selected = ref<{ service: string; approvalId: string }>()
+const approvalIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const notice = ref('')
 const error = ref('')
 const loading = ref(true)
@@ -66,8 +67,23 @@ function search() {
 }
 
 function inspect(item: QueueItem) {
-  selected.value = item
+  selected.value = { service: item.service, approvalId: item.request.id }
   notice.value = ''
+}
+
+async function openHistory() {
+  const id = approvalFilter.value.toLowerCase()
+  if (loading.value || !approvalIdPattern.test(id)) return
+  loading.value = true
+  notice.value = ''
+  error.value = ''
+  try {
+    selected.value = await props.api<{ service: string; approvalId: string }>('/write-requests/' + id + '/reference')
+  } catch (failure) {
+    error.value = describeError(failure)
+  } finally {
+    loading.value = false
+  }
 }
 
 function changed(message: string) {
@@ -97,6 +113,7 @@ onMounted(() => load())
         <input v-model="requestedOnly" type="checkbox" :disabled="loading" /> 仅员工请求
       </label>
       <button class="secondary" :disabled="loading">查询</button>
+      <button type="button" class="secondary" :disabled="loading || !approvalIdPattern.test(approvalFilter)" @click="openHistory">按审批号打开记录</button>
     </form>
     <p v-if="notice" class="success panel-message" role="status">{{ notice }}</p>
     <p v-if="error" class="error panel-message" role="alert">{{ error }}</p>
@@ -120,7 +137,7 @@ onMounted(() => load())
       <button type="button" class="secondary" :disabled="loading || serviceFilter !== appliedService || approvalFilter.toLowerCase() !== appliedApprovalId || requestedOnly !== appliedRequestedOnly" @click="load(true)">加载更早申请</button>
     </div>
   </section>
-  <WriteRequestDialog v-if="selected" :api="api" :service="selected.service" :request-id="selected.request.id" :reviewer="true"
+  <WriteRequestDialog v-if="selected" :api="api" :service="selected.service" :request-id="selected.approvalId" :reviewer="true"
     @close="selected = undefined" @changed="changed" />
 </template>
 

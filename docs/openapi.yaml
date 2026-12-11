@@ -1725,6 +1725,40 @@ paths:
           description: 成功
         default:
           $ref: '#/components/responses/Problem'
+  /write-requests/{id}/reference:
+    get:
+      summary: 按审批号定位本租户申请所属服务
+      description: 仅审核人可定位，包含已经退出待办队列的申请。响应只包含审批号和服务标识。
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: 本租户审批单的定位信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [service, approvalId]
+                    properties:
+                      service:
+                        type: string
+                      approvalId:
+                        type: string
+                        format: uuid
+                  requestId:
+                    type: string
+        '403':
+          description: 需要审核人角色
+        '404':
+          description: 当前租户无匹配申请，或审批号不合法
   /write-queue:
     get:
       summary: 分页查询跨服务审批队列
