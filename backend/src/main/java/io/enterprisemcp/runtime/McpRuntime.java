@@ -21,6 +21,7 @@ import org.springframework.stereotype.Component;
 public class McpRuntime {
     private static final int PAGE_SIZE = 50;
     private static final String WRITE_STATUS_URI = "emp://write-requests/status?key=";
+    private static final String WRITE_TIMELINE_URI = "emp://write-requests/timeline?key=";
     private static final Pattern JIRA_PROJECT = Pattern.compile("[A-Z][A-Z0-9_]{0,31}");
     private final RuntimeSnapshot snapshots;
     private final PublisherStore store;
@@ -147,6 +148,13 @@ public class McpRuntime {
                         (request, asset) -> writeReceiptSchema(view, request, asset));
                 audit(view, "MCP_READ", target, "OK", start);
                 return new ResourceValue(uri, "application/json", status);
+            }
+            if (uri.startsWith(WRITE_TIMELINE_URI)) {
+                target = "write-request-timeline";
+                String timeline = writes.timeline(view, uri.substring(WRITE_TIMELINE_URI.length()),
+                        (request, asset) -> writeReceiptSchema(view, request, asset));
+                audit(view, "MCP_READ", target, "OK", start);
+                return new ResourceValue(uri, "application/json", timeline);
             }
             for (Capability capability : view.draft().capabilities()) {
                 if (capability instanceof Resource resource && resource.key().equals(uri)) {

@@ -11,6 +11,7 @@ import io.enterprisemcp.runtime.WriteRequest.Outcome;
 import io.enterprisemcp.runtime.WriteRequest.State;
 import io.enterprisemcp.store.PublisherStore;
 import io.enterprisemcp.store.PublisherStore.ServicePointer;
+import io.enterprisemcp.store.PublisherStore.WriteAuditEntry;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -27,6 +28,8 @@ public class WriteLedger {
 
     public record Detail(WriteRequest request, JsonNode arguments) {}
     record Status(String id, String tool, String asset, String state, Outcome reconciliation, JsonNode receipt) {}
+    private record TimelineEvent(String event, String at) {}
+    private record Timeline(String id, String tool, String asset, List<TimelineEvent> events) {}
     private record AuthorizedWrite(WriteRequest request, String asset, JsonNode schema) {}
     record Reservation(WriteRequest request, JsonNode approvedArguments, JsonNode previousResult,
                        EmployeeAccounts.Execution execution) {}
@@ -145,6 +148,35 @@ public class WriteLedger {
             receipt = null;
         }
         return json.write(new Status(request.id(), request.tool(), asset, state, request.reconciliation(), receipt));
+    }
+
+    @Transactional(readOnly = true)
+    public String timeline(View view, String key, BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
+        if (!Checks.uuid(key)) {
+            throw Problem.unavailable();
+        }
+        var stored = requests.byKey(view.tenant(), view.slug(), view.actor().subject(), key, false);
+        var authorized = authorize(view, stored, receiptSchema);
+        var request = authorized.request();
+        var events = store.writeAuditEntries(view.tenant(), view.slug(), request.releaseId(), request.id()).stream()
+                .map(WriteLedger::lifecycleEvent).filter(Objects::nonNull).toList();
+        return json.write(new Timeline(request.id(), request.tool(), authorized.asset(), events));
+    }
+
+    private static TimelineEvent lifecycleEvent(WriteAuditEntry entry) {
+        String event = switch (entry.action() + "/" + entry.result()) {
+            case "WRITE_REQUEST/PENDING" -> "SUBMITTED";
+            case "WRITE_REVIEW/APPROVED" -> "APPROVED";
+            case "WRITE_REVIEW/REJECTED" -> "REJECTED";
+            case "WRITE_EXECUTE/STARTED" -> "EXECUTION_STARTED";
+            case "WRITE_EXECUTE/SUCCEEDED" -> "RECEIPT_RECORDED";
+            case "WRITE_EXECUTE/UNKNOWN" -> "OUTCOME_UNKNOWN";
+            case "WRITE_RECONCILE/APPLIED" -> "RECONCILED_APPLIED";
+            case "WRITE_RECONCILE/NOT_APPLIED" -> "RECONCILED_NOT_APPLIED";
+            case "WRITE_WITHDRAW/WITHDRAWN" -> "WITHDRAWN";
+            default -> null;
+        };
+        return event == null ? null : new TimelineEvent(event, entry.createdAt().toString());
     }
 
     @Transactional

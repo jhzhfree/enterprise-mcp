@@ -46,6 +46,7 @@ public class PublisherStore {
     public record ServicePointer(String releaseId, long activationEpoch, long policyEpoch, boolean suspended) {}
     public record ActiveManifest(String service, String releaseId, String version, long activationEpoch,
                                  boolean suspended, Manifest manifest) {}
+    public record WriteAuditEntry(String action, String result, Instant createdAt) {}
 
     public Credential credential(String id) {
         return first(jdbc.query("""
@@ -340,6 +341,16 @@ public class PublisherStore {
                 rs.getString("request_id"), rs.getString("service"), rs.getString("release_id"),
                 rs.getString("action"), rs.getString("target"), rs.getString("result"),
                 rs.getLong("duration_ms"), time(rs, "created_at")), arguments.toArray());
+    }
+
+    public List<WriteAuditEntry> writeAuditEntries(String tenant, String service, String release, String writeId) {
+        return jdbc.query("""
+                SELECT action,result,created_at FROM emp_audit
+                WHERE tenant=? AND service=? AND target=? AND release_id=?
+                  AND action IN ('WRITE_REQUEST','WRITE_REVIEW','WRITE_EXECUTE','WRITE_RECONCILE','WRITE_WITHDRAW')
+                ORDER BY id LIMIT 16
+                """, (rs, row) -> new WriteAuditEntry(rs.getString("action"), rs.getString("result"),
+                time(rs, "created_at")), tenant, service, writeId, release);
     }
 
     private static void auditCondition(StringBuilder sql, List<Object> arguments, String condition, Object value) {

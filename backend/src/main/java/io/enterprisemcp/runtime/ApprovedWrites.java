@@ -23,6 +23,10 @@ class ApprovedWrites {
         return ledger.status(view, key, receiptSchema);
     }
 
+    String timeline(View view, String key, BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
+        return ledger.timeline(view, key, receiptSchema);
+    }
+
     JsonNode submit(View view, Operation operation, Tool tool, JsonNode arguments) {
         var request = ledger.reserve(view, operation, tool, arguments, false).request();
         return summary(request, arguments.path("asset_id").textValue());

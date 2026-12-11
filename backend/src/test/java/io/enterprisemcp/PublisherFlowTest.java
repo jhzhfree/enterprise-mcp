@@ -1165,6 +1165,9 @@ class PublisherFlowTest {
         assertThat(result.path("structuredContent").path("maintenance_id").asText()).isEqualTo(id);
         assertThat(submitOnly(service, agent, arguments).path("state").asText()).isEqualTo("SUCCEEDED");
         assertThat(demo.writeCount()).isEqualTo(calls + 1);
+        assertThat(timelineEvents(service, agent, arguments.get("request_key").toString()))
+                .containsExactly("SUBMITTED", "APPROVED", "EXECUTION_STARTED", "RECEIPT_RECORDED");
+        assertThat(demo.writeCount()).isEqualTo(calls + 1);
     }
 
     private JsonNode submitOnly(String service, Agent agent, Map<String, Object> arguments) throws Exception {
@@ -1217,6 +1220,7 @@ class PublisherFlowTest {
         assertThat(withdrawn.path("id").asText()).isEqualTo(pendingId);
         assertThat(withdraw(service, agent, pendingKey, ASSET)).isEqualTo(withdrawn);
         assertThat(writeStatus(service, agent, pendingKey).path("state").asText()).isEqualTo("WITHDRAWN");
+        assertThat(timelineEvents(service, agent, pendingKey)).containsExactly("SUBMITTED", "WITHDRAWN");
         assertThat(submitOnly(service, agent, pending)).isEqualTo(withdrawn);
         request(port, reviewer, "POST", API + pendingPath + "/decision", reviewWrite(row), 409);
         assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, pending).toString()).contains("WRITE_WITHDRAWN");
@@ -1479,6 +1483,7 @@ class PublisherFlowTest {
         var request = writeRows(service).path("items").get(0);
         String path = MANAGE + service + "/write-requests/" + request.path("id").asText();
         assertThat(writeStatusReply(service, colleague, key).at("/error/code").intValue()).isEqualTo(-32002);
+        assertThat(writeResourceReply(service, colleague, "timeline", key).at("/error/code").intValue()).isEqualTo(-32002);
         assertThat(writeStatus(service, submitter, key).path("state").textValue()).isEqualTo("PENDING");
         data(reviewer, "POST", path + "/decision", reviewWrite(request), 200);
         assertThat(writeStatus(service, submitter, key).path("state").textValue()).isEqualTo("APPROVED");
@@ -1496,12 +1501,15 @@ class PublisherFlowTest {
         assertThat(status.path("id").textValue()).isEqualTo(request.path("id").textValue());
         assertThat(status.toString()).doesNotContain("Private operator evidence", "reviewNote", "payloadHash");
         assertThat(status.path("receipt").isNull()).isTrue();
+        assertThat(timelineEvents(service, submitter, key)).containsExactly(
+                "SUBMITTED", "APPROVED", "EXECUTION_STARTED", "OUTCOME_UNKNOWN", "RECONCILED_APPLIED");
         assertThat(demo.writeCount()).isEqualTo(before + 1);
 
         var narrower = new java.util.HashMap<>(writeScope());
         narrower.put("allowedAssets", List.of("SERVER-004"));
         grant(author, service, submitter, List.of(narrower));
         assertThat(writeStatusReply(service, submitter, key).at("/error/code").intValue()).isEqualTo(-32002);
+        assertThat(writeResourceReply(service, submitter, "timeline", key).at("/error/code").intValue()).isEqualTo(-32002);
     }
 
     @Test
@@ -1723,7 +1731,24 @@ class PublisherFlowTest {
     }
 
     private JsonNode writeStatusReply(String service, Agent agent, String key) throws Exception {
-        String uri = "emp://write-requests/status?key=" + key;
+        return writeResourceReply(service, agent, "status", key);
+    }
+
+    private List<String> timelineEvents(String service, Agent agent, String key) throws Exception {
+        var message = writeResourceReply(service, agent, "timeline", key);
+        var timeline = mapper.readTree(message.at("/result/contents/0/text").textValue());
+        assertThat(timeline.properties()).extracting(Map.Entry::getKey).containsExactlyInAnyOrder("id", "tool", "asset", "events");
+        var events = new java.util.ArrayList<String>();
+        for (var event : timeline.path("events")) {
+            assertThat(event.properties()).extracting(Map.Entry::getKey).containsExactlyInAnyOrder("event", "at");
+            assertThat(Instant.parse(event.path("at").asText())).isBeforeOrEqualTo(Instant.now());
+            events.add(event.path("event").asText());
+        }
+        return events;
+    }
+
+    private JsonNode writeResourceReply(String service, Agent agent, String resource, String key) throws Exception {
+        String uri = "emp://write-requests/" + resource + "?key=" + key;
         String method = "resources/read";
         String version = "2026-07-28";
         var params = Map.of("uri", uri, "_meta", Map.of(

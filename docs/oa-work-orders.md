@@ -57,6 +57,14 @@ sequenceDiagram
 
 Flyway V18 为现有审批台账增加 `WITHDRAWN` 状态。启用 Hub 的撤回入口前，所有网关实例都应能识别新状态。
 
+### 查看申请时间线
+
+可在同一服务端点使用 `resources/read` 查询 `emp://write-requests/timeline?key=<原 request_key>`。Modern 协议将同一 URI 填入 `Mcp-Name`。网关复用状态查询的提交主体、工具及资产授权校验，按审批台账绑定的服务和发布版本读取对应审计记录。
+
+资源保留原 `id`、`tool` 和 `asset` 供调用方匹配，`events` 按记录顺序返回，每项只含 `event` 和 UTC 时间 `at`。事件覆盖提交、批准、拒绝、执行开始、回执登记、执行结果未知、两种对账结论和撤回。`RECEIPT_RECORDED` 表示网关收到了符合契约的业务回执，具体业务结果可另读状态与回执。未保留审计记录时 `events` 可以为空。内部审核说明、操作主体和业务参数由管理台按原权限提供。
+
+Flyway V19 为现有审计表增加审批时间线索引。查询可使用已有生命周期审计记录。
+
 ## OA 实现约定
 
 - 使用 HTTPS 并验证入口的调用方。网关请求带有 `X-EMP-Assertion` 和个人 `Authorization: Bearer`。适配器复核签名、短期有效期、租户、操作、工单和 `executionAccount`，再核验 Bearer 对应该账号。示例使用 `BusinessAdapter` 完成这些校验。
