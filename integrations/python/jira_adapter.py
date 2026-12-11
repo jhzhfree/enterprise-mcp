@@ -16,6 +16,7 @@ from enterprise_mcp_adapter import Caller, ReadAdapter, http_handler
 
 _OPERATION = "jira_issue_read"
 _LIST_OPERATION = "jira_issue_list"
+_SEARCH_OPERATION = "jira_issue_search"
 _PROJECT = re.compile(r"[A-Z][A-Z0-9_]{0,31}")
 _ISSUE = re.compile(r"[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}")
 _PAT = re.compile(r"[A-Za-z0-9._~+/=-]{1,4096}")
@@ -23,6 +24,7 @@ _CONTEXT_PATH = re.compile(r"(?:/[A-Za-z0-9_-]+)*")
 _FIELDS = "project,summary,status,issuetype"
 _MAX_RESPONSE = 64 * 1024
 _LIST_LIMIT = 10
+_MAX_OFFSET = 990
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -69,15 +71,32 @@ class JiraIssues:
         project = caller.asset
         if not _PROJECT.fullmatch(project) or query:
             return None
+        page = self._search(project, 0)
+        if page is not None:
+            del page["startAt"]
+        return page
+
+    def search(self, caller: Caller, query: Mapping[str, str]) -> dict | None:
+        project = caller.asset
+        offset = query.get("startAt", "0")
+        if not _PROJECT.fullmatch(project) or not re.fullmatch(r"0|[1-9][0-9]{0,2}", offset):
+            return None
+        start = int(offset)
+        if start > _MAX_OFFSET:
+            return None
+        return self._search(project, start)
+
+    def _search(self, project: str, offset: int) -> dict | None:
         document = self._get("search", {
             "jql": f'project = "{project}" ORDER BY updated DESC, key ASC',
-            "fields": _FIELDS, "startAt": 0, "maxResults": _LIST_LIMIT,
+            "fields": _FIELDS, "startAt": offset, "maxResults": _LIST_LIMIT,
         })
         if document is None:
             return None
         issues, total, start = (document.get(name) for name in ("issues", "total", "startAt"))
         if (not isinstance(issues, list) or len(issues) > _LIST_LIMIT
-                or type(start) is not int or start != 0 or type(total) is not int or total < len(issues)):
+                or type(start) is not int or start != offset or type(total) is not int or total < 0
+                or (issues and total < offset + len(issues))):
             raise ValueError("Jira returned an invalid search response.")
         rows = []
         seen = set()
@@ -87,7 +106,9 @@ class JiraIssues:
                 raise ValueError("Jira returned an invalid search issue.")
             seen.add(row["issueKey"])
             rows.append(row)
-        return {"projectKey": project, "issues": rows, "hasMore": total > len(rows)}
+        next_offset = offset + len(rows)
+        return {"projectKey": project, "issues": rows, "startAt": offset,
+                "hasMore": bool(rows) and next_offset <= _MAX_OFFSET and total > next_offset}
 
     def _get(self, path: str, query: Mapping[str, str | int]) -> dict | None:
         request = Request(f"{self._origin}/rest/api/2/{path}?{urlencode(query)}", headers={
@@ -172,6 +193,13 @@ def build_adapter(catalog: dict, jira: JiraIssues, *, operation: str = _OPERATIO
             raise ValueError("Use the same Jira connection and a fixed project search.")
         definitions.append({**recent, **auth})
         handlers[_LIST_OPERATION] = jira.recent
+    if any(row.get("key") == _SEARCH_OPERATION for row in catalog["operations"] if isinstance(row, dict)):
+        search = _catalog_entry(catalog, "operations", _SEARCH_OPERATION)
+        if (operation == _SEARCH_OPERATION or search.get("connection") != definition.get("connection")
+                or search.get("query") != {"startAt": "start_at"}):
+            raise ValueError("Use the same Jira connection and the startAt query mapping.")
+        definitions.append({**search, **auth})
+        handlers[_SEARCH_OPERATION] = jira.search
     return ReadAdapter(definitions, handlers, secrets=secrets)
 
 

@@ -16,6 +16,8 @@ OPERATION = "jira_issue_read"
 TARGET = "/jira/projects/PLAT/issue?issueKey=PLAT-42"
 RECENT = "/jira/projects/PLAT/recent-issues"
 LIST_OPERATION = "jira_issue_list"
+SEARCH = "/jira/projects/PLAT/issue-search"
+SEARCH_OPERATION = "jira_issue_search"
 GATEWAY_TOKEN = "fixture-adapter-bearer"
 PAT = "fixture-jira-pat"
 
@@ -122,6 +124,23 @@ class JiraAdapterTest(unittest.TestCase):
         self.reply(json.dumps(self.issue()).encode())
         self.assertEqual(self.read()[0], 200)
         self.assertEqual(self.read(RECENT, assertion=token(asset=PROJECT, audience=LIST_OPERATION))[0], 404)
+
+    def test_project_search_validates_page_and_signed_project(self):
+        signed = token(asset=PROJECT, audience=SEARCH_OPERATION)
+        for offset in ("-1", "01", "991", "1.0"):
+            self.assertEqual(self.read(SEARCH + "?startAt=" + offset, assertion=signed)[0], 404)
+        self.assertEqual(self.read(SEARCH, assertion=token(asset="FIN", audience=SEARCH_OPERATION))[0], 404)
+        self.jira._opener.open.assert_not_called()
+
+        self.reply(json.dumps({"startAt": 10, "total": 15, "issues": [self.issue()]}).encode())
+        status, page = self.read(SEARCH + "?startAt=10", assertion=signed)
+        self.assertEqual((status, page["startAt"], page["hasMore"]), (200, 10, True))
+        request = self.jira._opener.open.call_args.args[0]
+        self.assertEqual(parse_qs(urlsplit(request.full_url).query)["startAt"], ["10"])
+        self.reply(b'{"startAt":0,"total":0,"issues":[]}')
+        self.assertEqual(self.read(SEARCH + "?startAt=10", assertion=signed)[0], 502)
+        self.reply(b'{"startAt":10,"total":9,"issues":[]}')
+        self.assertEqual(self.read(SEARCH + "?startAt=10", assertion=signed)[1]["hasMore"], False)
 
     def test_vendor_failures_are_mapped_without_leaking_response_bytes(self):
         for upstream, expected in ((403, 404), (404, 404), (401, 502), (302, 502), (429, 502), (503, 502)):

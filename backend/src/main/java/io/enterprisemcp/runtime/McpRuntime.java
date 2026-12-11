@@ -201,10 +201,11 @@ public class McpRuntime {
         return grant.use() && (readOnly(view, tool) || grant.scope().maySubmitWrite());
     }
 
-    /** Return project keys for the two fixed-account Jira reads, or null when the tool has no directory. */
+    /** Return project keys for fixed-account Jira reads, or null for other tools. */
     public List<String> jiraProjectGrants(View view, Tool tool) {
         if (!(tool.key().equals("get_jira_issue") && tool.operation().equals("jira_issue_read"))
-                && !(tool.key().equals("list_jira_issues") && tool.operation().equals("jira_issue_list"))) {
+                && !(tool.key().equals("list_jira_issues") && tool.operation().equals("jira_issue_list"))
+                && !(tool.key().equals("search_jira_issues") && tool.operation().equals("jira_issue_search"))) {
             return null;
         }
         var grant = permissions(view, tool);

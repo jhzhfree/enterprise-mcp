@@ -1,0 +1,85 @@
+{
+  "kind": "TOOL",
+  "key": "search_jira_issues",
+  "title": "分页查询 Jira 项目工单",
+  "operation": "jira_issue_search",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 32,
+        "description": "已获授权的 Jira 项目键，例如 PLAT"
+      },
+      "start_at": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 990
+      }
+    },
+    "required": [
+      "asset_id"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "maxLength": 32
+      },
+      "issues": {
+        "type": "array",
+        "maxItems": 10,
+        "items": {
+          "type": "object",
+          "properties": {
+            "issue_key": {
+              "type": "string",
+              "maxLength": 51
+            },
+            "summary": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "status": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "issue_type": {
+              "type": "string",
+              "maxLength": 120
+            }
+          },
+          "required": [
+            "issue_key",
+            "summary",
+            "status",
+            "issue_type"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "has_more": {
+        "type": "boolean"
+      },
+      "start_at": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 990
+      }
+    },
+    "required": [
+      "asset_id",
+      "issues",
+      "has_more",
+      "start_at"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "PLAT"
+  }
+}

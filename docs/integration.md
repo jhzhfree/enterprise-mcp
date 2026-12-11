@@ -278,6 +278,8 @@ python3 integrations/python/inventory_adapter.py --catalog /run/config/connector
 
 Jira 适配器通过 Data Center 的 REST API 和专用只读账号 PAT 查询单张工单，也可列出单个项目中最近更新的工单。企业为该账号授予所需项目的 Browse Projects 权限，并在 Publisher 中按员工工作负载分别授予工具及项目范围。传给工具的 `asset_id` 是 Jira 项目键，`issue_key` 是该项目的工单编号。
 
+分页查询使用独立的 `search_jira_issues` 工具和 `jira_issue_search` 目录项，需要在 Jira 服务的新版本中发布并为对应员工授予项目范围。`start_at` 可省略，默认 `0`，最大 `990`。每页最多 10 条，按更新时间倒序和工单键升序排列；`has_more` 为真时，下一页偏移为本页 `start_at` 加实际返回条数。分页读取的是实时列表，跨页期间的 Jira 更新可能改变顺序。原查询和最近工单工具无需重新配置。
+
 1. 将 Jira 目录示例中的连接、系统和操作合并到部署目录。为适配器登记固定 HTTPS 域名和 IPv4 地址，并在网关与适配器注入 `EMP_UPSTREAM_JIRA_ASSERTION` 及 `EMP_UPSTREAM_JIRA_ADAPTER_TOKEN`。测试和生产各用独立连接、密钥与 Jira 服务账号。[Jira 目录示例](examples/jira-read.connectors.json)
 2. 仅在 Jira 适配器设置 `EMP_JIRA_ORIGIN` 和 `EMP_JIRA_API_TOKEN`。Jira 使用上下文路径时填写完整的基础地址，例如 `https://jira.example.internal/tracker`。私有 CA 证书通过 `EMP_JIRA_CA_FILE` 加载。适配器可从源码启动，也可安装 Python 适配器包后调用 `emp-mcp-jira-adapter`。
 3. 将示例能力加入新服务的草稿，完成模拟测试、审核和激活。为连接 Octop 的每个员工工作负载授予该服务的连接权、`get_jira_issue` 的发现与调用权，以及对应的 Jira 项目键。工作负载的令牌受众使用该服务的 Modern 端点。[工单工具能力](examples/jira-issue.capability.json)

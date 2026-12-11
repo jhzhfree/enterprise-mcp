@@ -70,6 +70,43 @@
         ],
         "hasMore": false
       }
+    },
+    {
+      "key": "jira_issue_search",
+      "title": "分页查询 Jira 项目工单",
+      "connection": "jira-test",
+      "path": "/jira/projects/{asset}/issue-search",
+      "query": {
+        "startAt": "start_at"
+      },
+      "output": {
+        "asset_id": "/projectKey",
+        "issues": "/issues",
+        "has_more": "/hasMore",
+        "start_at": "/startAt"
+      },
+      "rowOutput": {
+        "issues": {
+          "issue_key": "/issueKey",
+          "summary": "/summary",
+          "status": "/status",
+          "issue_type": "/issueType"
+        }
+      },
+      "timeoutMs": 3500,
+      "fixture": {
+        "projectKey": "PLAT",
+        "issues": [
+          {
+            "issueKey": "PLAT-42",
+            "summary": "核对采购流程培训计划",
+            "status": "In Progress",
+            "issueType": "Task"
+          }
+        ],
+        "hasMore": false,
+        "startAt": 0
+      }
     }
   ]
 }
