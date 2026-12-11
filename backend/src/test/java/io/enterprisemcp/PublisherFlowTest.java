@@ -68,6 +68,7 @@ class PublisherFlowTest {
         registry.add("EMP_PUBLIC_ORIGIN", () -> OAuthFixture.ORIGIN);
         registry.add("EMP_MODERN_ENABLED", () -> true);
         registry.add("EMP_ENABLE_WRITES", () -> true);
+        registry.add("EMP_WRITE_APPROVAL_TTL_SECONDS", () -> 1_200);
         registry.add("EMP_WRITE_DATA_KEY", () -> IDP.writeDataKey);
         registry.add("EMP_CONNECTORS_FILE", PublisherFlowTest::connectionFixture);
         registry.add("EMP_UPSTREAM_ERP_TEST_ASSERTION", () -> fixtureSigningKey((byte) 1));
@@ -1488,6 +1489,9 @@ class PublisherFlowTest {
         assertThat(pendingStatus.path("state").textValue()).isEqualTo("PENDING");
         assertThat(Instant.parse(pendingStatus.path("expires_at").textValue()))
                 .isEqualTo(Instant.parse(request.path("expiresAt").textValue()));
+        var approvalTtl = Duration.between(Instant.parse(request.path("createdAt").textValue()),
+                Instant.parse(request.path("expiresAt").textValue()));
+        assertThat(approvalTtl).isBetween(Duration.ofSeconds(1198), Duration.ofSeconds(1201));
         String reconcileMethod = "io.enterprisemcp/writeRequests/requestReconciliation";
         var input = Map.<String, Object>of("name", WRITE_TOOL, "request_key", key, "asset_id", ASSET);
         assertThat(modernWrite(service, submitter, reconcileMethod, input).path("code").asText())

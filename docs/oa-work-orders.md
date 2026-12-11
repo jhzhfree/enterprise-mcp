@@ -45,6 +45,8 @@ sequenceDiagram
 
 网关审核人可在 **跨服务审批 → 待审核 / 待对账** 输入完整审批号，或用 `GET /api/admin/v1/write-queue?queue=REVIEW&approvalId=<审批号>` 精确定位。搜索范围仍由所选队列、服务和审核人的租户限定。查询待对账时可叠加 `requestedOnly=true`。
 
+点击 **按审批号打开记录** 可查看当前租户内已退出待办队列的历史审批。待对账申请要求审核人显式选择结论并填写核实证据。网关配置 `EMP_WRITE_APPROVAL_TTL_SECONDS` 可调整新申请有效期，默认 900 秒。 [生产部署](production.md)
+
 ### 只提交审批和恢复提交
 
 支持现代 MCP 的调用方可通过 `io.enterprisemcp/writeRequests/submit` 单独提交审批。沿用 OA 服务 `/modern` 地址、受众和员工授权。请求的 `Mcp-Method` 与 JSON-RPC `method` 均为扩展方法，`params.name` 为 `process_oa_work_order`，`params.arguments` 为原工具输入，包含同一 `request_key`。协议版本和客户端能力按现代 MCP 请求传递。

@@ -19,6 +19,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.BiFunction;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,9 +49,14 @@ public class WriteLedger {
     private final BusinessConnections connections;
     private final OperationCatalog catalog;
     private final EmployeeAccounts accounts;
+    private final int approvalTtlSeconds;
 
     WriteLedger(WriteRequestStore requests, PublisherStore store, WritePayloads payloads, JsonSupport json, Clock clock,
-                BusinessConnections connections, OperationCatalog catalog, EmployeeAccounts accounts) {
+                BusinessConnections connections, OperationCatalog catalog, EmployeeAccounts accounts,
+                @Value("${EMP_WRITE_APPROVAL_TTL_SECONDS:900}") int approvalTtlSeconds) {
+        if (approvalTtlSeconds < 60 || approvalTtlSeconds > 86_400) {
+            throw new IllegalArgumentException("EMP_WRITE_APPROVAL_TTL_SECONDS must be between 60 and 86400.");
+        }
         this.requests = requests;
         this.store = store;
         this.payloads = payloads;
@@ -59,6 +65,7 @@ public class WriteLedger {
         this.connections = connections;
         this.catalog = catalog;
         this.accounts = accounts;
+        this.approvalTtlSeconds = approvalTtlSeconds;
     }
 
     @Transactional
@@ -90,7 +97,7 @@ public class WriteLedger {
             String id = payloads.operationId(view.tenant(), view.slug(), view.actor().subject(), key);
             requests.insert(view.tenant(), view.slug(), view.actor().subject(), id, tool.key(), tool.operation(), key,
                     view.releaseId(), view.pointer().activationEpoch(), view.pointer().policyEpoch(), hash,
-                    payloads.seal(view.tenant(), view.slug(), id, ARGUMENTS, arguments), clock.instant().plusSeconds(900),
+                    payloads.seal(view.tenant(), view.slug(), id, ARGUMENTS, arguments), clock.instant().plusSeconds(approvalTtlSeconds),
                     connectionKey, connectionState.epoch(), grantId,
                     execution == null ? null : json.hash(view.request().workload()), execution == null ? null : execution.account());
             WriteRequest created = requests.get(view.tenant(), view.slug(), id, false).request();
