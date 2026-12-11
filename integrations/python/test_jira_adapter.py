@@ -142,6 +142,17 @@ class JiraAdapterTest(unittest.TestCase):
         self.reply(b'{"startAt":10,"total":9,"issues":[]}')
         self.assertEqual(self.read(SEARCH + "?startAt=10", assertion=signed)[1]["hasMore"], False)
 
+    def test_updated_window_is_fixed_and_composes_with_pagination(self):
+        signed = token(asset=PROJECT, audience=SEARCH_OPERATION)
+        self.assertEqual(self.read(SEARCH + "?updatedWithinDays=31", assertion=signed)[0], 404)
+        self.assertEqual(self.read(SEARCH + "?updatedWithinDays=", assertion=signed)[0], 404)
+        self.jira._opener.open.assert_not_called()
+        self.reply(b'{"startAt":10,"total":10,"issues":[]}')
+        self.assertEqual(self.read(SEARCH + "?updatedWithinDays=30&startAt=10", assertion=signed)[0], 200)
+        call = self.jira._opener.open.call_args.args[0]
+        self.assertEqual(parse_qs(urlsplit(call.full_url).query)["jql"],
+                         ['project = "PLAT" AND updated >= "-30d" ORDER BY updated DESC, key ASC'])
+
     def test_vendor_failures_are_mapped_without_leaking_response_bytes(self):
         for upstream, expected in ((403, 404), (404, 404), (401, 502), (302, 502), (429, 502), (503, 502)):
             with self.subTest(upstream=upstream):

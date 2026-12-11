@@ -16,6 +16,10 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 990
+      },
+      "updated_within_days": {
+        "type": "integer",
+        "enum": [7, 30, 90]
       }
     },
     "required": [

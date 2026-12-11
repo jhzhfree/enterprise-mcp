@@ -77,7 +77,8 @@
       "connection": "jira-test",
       "path": "/jira/projects/{asset}/issue-search",
       "query": {
-        "startAt": "start_at"
+        "startAt": "start_at",
+        "updatedWithinDays": "updated_within_days"
       },
       "output": {
         "asset_id": "/projectKey",

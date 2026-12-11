@@ -25,6 +25,7 @@ _FIELDS = "project,summary,status,issuetype"
 _MAX_RESPONSE = 64 * 1024
 _LIST_LIMIT = 10
 _MAX_OFFSET = 990
+_UPDATE_WINDOWS = {"7": "-7d", "30": "-30d", "90": "-90d"}
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -79,16 +80,21 @@ class JiraIssues:
     def search(self, caller: Caller, query: Mapping[str, str]) -> dict | None:
         project = caller.asset
         offset = query.get("startAt", "0")
-        if not _PROJECT.fullmatch(project) or not re.fullmatch(r"0|[1-9][0-9]{0,2}", offset):
+        days = query.get("updatedWithinDays")
+        if (not _PROJECT.fullmatch(project) or not re.fullmatch(r"0|[1-9][0-9]{0,2}", offset)
+                or (days is not None and days not in _UPDATE_WINDOWS)):
             return None
         start = int(offset)
         if start > _MAX_OFFSET:
             return None
-        return self._search(project, start)
+        return self._search(project, start, _UPDATE_WINDOWS.get(days))
 
-    def _search(self, project: str, offset: int) -> dict | None:
+    def _search(self, project: str, offset: int, updated_since: str | None = None) -> dict | None:
+        project_filter = f'project = "{project}"'
+        if updated_since is not None:
+            project_filter += f' AND updated >= "{updated_since}"'
         document = self._get("search", {
-            "jql": f'project = "{project}" ORDER BY updated DESC, key ASC',
+            "jql": f"{project_filter} ORDER BY updated DESC, key ASC",
             "fields": _FIELDS, "startAt": offset, "maxResults": _LIST_LIMIT,
         })
         if document is None:
@@ -195,9 +201,10 @@ def build_adapter(catalog: dict, jira: JiraIssues, *, operation: str = _OPERATIO
         handlers[_LIST_OPERATION] = jira.recent
     if any(row.get("key") == _SEARCH_OPERATION for row in catalog["operations"] if isinstance(row, dict)):
         search = _catalog_entry(catalog, "operations", _SEARCH_OPERATION)
+        mappings = {"startAt": "start_at"}
         if (operation == _SEARCH_OPERATION or search.get("connection") != definition.get("connection")
-                or search.get("query") != {"startAt": "start_at"}):
-            raise ValueError("Use the same Jira connection and the startAt query mapping.")
+                or search.get("query") not in (mappings, {**mappings, "updatedWithinDays": "updated_within_days"})):
+            raise ValueError("Use the same Jira connection and the approved pagination and time window mappings.")
         definitions.append({**search, **auth})
         handlers[_SEARCH_OPERATION] = jira.search
     return ReadAdapter(definitions, handlers, secrets=secrets)
