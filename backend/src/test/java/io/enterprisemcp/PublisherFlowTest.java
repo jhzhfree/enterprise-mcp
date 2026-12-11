@@ -1168,9 +1168,19 @@ class PublisherFlowTest {
     }
 
     private JsonNode submitOnly(String service, Agent agent, Map<String, Object> arguments) throws Exception {
-        String method = "io.enterprisemcp/writeRequests/submit";
+        return modernWrite(service, agent, "io.enterprisemcp/writeRequests/submit",
+                Map.of("name", WRITE_TOOL, "arguments", arguments));
+    }
+
+    private JsonNode withdraw(String service, Agent agent, String key, String asset) throws Exception {
+        return modernWrite(service, agent, "io.enterprisemcp/writeRequests/withdraw",
+                Map.of("name", WRITE_TOOL, "request_key", key, "asset_id", asset));
+    }
+
+    private JsonNode modernWrite(String service, Agent agent, String method, Map<String, Object> input) throws Exception {
         String version = "2026-07-28";
-        var params = Map.of("name", WRITE_TOOL, "arguments", arguments, "_meta", Map.of(
+        var params = new java.util.HashMap<>(input);
+        params.put("_meta", Map.of(
                 "io.modelcontextprotocol/protocolVersion", version,
                 "io.modelcontextprotocol/clientCapabilities", Map.of()));
         var response = send(port, agent.secret(), "POST", "/mcp/acme/" + service + "/modern",
@@ -1181,6 +1191,60 @@ class PublisherFlowTest {
         var message = json(response);
         assertThat(message.has("result")).as(message.toString()).isTrue();
         return message.at("/result/structuredContent");
+    }
+
+    @Test
+    void ownerWithdrawsWithoutAnyBusinessCallAndOnlyOneConcurrentActionWins() throws Exception {
+        String service = slug("withdraw");
+        setupDraft(author, service, "withdrawal guide", List.of(writeTool()));
+        publish(author, reviewer, service, "1.0.0", 1, 0);
+        Agent agent = agent(author);
+        Agent other = agent(author);
+        grant(author, service, agent, List.of(writeScope()));
+        grant(author, service, other, List.of(writeScope()));
+        int calls = demo.writeCount();
+
+        var pending = writeArgs();
+        var submitted = submitOnly(service, agent, pending);
+        String pendingId = submitted.path("id").asText();
+        String pendingKey = (String) pending.get("request_key");
+        String pendingPath = MANAGE + service + "/write-requests/" + pendingId;
+        var row = data(reviewer, "GET", pendingPath, null, 200).path("request");
+        assertThat(withdraw(service, other, pendingKey, ASSET).path("code").asText()).isEqualTo("CAPABILITY_UNAVAILABLE");
+        assertThat(withdraw(service, agent, pendingKey, "SERVER-OTHER").path("code").asText()).isEqualTo("CAPABILITY_UNAVAILABLE");
+        var withdrawn = withdraw(service, agent, pendingKey, ASSET);
+        assertThat(withdrawn.path("state").asText()).isEqualTo("WITHDRAWN");
+        assertThat(withdrawn.path("id").asText()).isEqualTo(pendingId);
+        assertThat(withdraw(service, agent, pendingKey, ASSET)).isEqualTo(withdrawn);
+        assertThat(writeStatus(service, agent, pendingKey).path("state").asText()).isEqualTo("WITHDRAWN");
+        assertThat(submitOnly(service, agent, pending)).isEqualTo(withdrawn);
+        request(port, reviewer, "POST", API + pendingPath + "/decision", reviewWrite(row), 409);
+        assertThat(call(port, "acme", service, agent.secret(), WRITE_TOOL, pending).toString()).contains("WRITE_WITHDRAWN");
+        assertThat(demo.writeCount()).isEqualTo(calls);
+        assertThat(data(auditor, "GET", "/audit?service=" + service, null, 200).toString())
+                .contains("WRITE_WITHDRAW", "WITHDRAWN").doesNotContain("Schedule inspection");
+
+        var approved = writeArgs();
+        String key = (String) approved.get("request_key");
+        String id = submitOnly(service, agent, approved).path("id").asText();
+        String path = MANAGE + service + "/write-requests/" + id;
+        var approvedRow = data(reviewer, "GET", path, null, 200).path("request");
+        data(reviewer, "POST", path + "/decision", reviewWrite(approvedRow), 200);
+        try (var threads = Executors.newFixedThreadPool(2)) {
+            var withdrawal = threads.submit(() -> withdraw(service, agent, key, ASSET));
+            var execution = threads.submit(() -> call(port, "acme", service, agent.secret(), WRITE_TOOL, approved));
+            var withdrawalResult = withdrawal.get(10, TimeUnit.SECONDS);
+            var executionResult = execution.get(10, TimeUnit.SECONDS);
+            if (withdrawalResult.path("state").asText().equals("WITHDRAWN")) {
+                assertThat(executionResult.toString()).contains("WRITE_WITHDRAWN");
+                assertThat(demo.writeCount()).isEqualTo(calls);
+            } else {
+                assertThat(withdrawalResult.path("code").asText()).isEqualTo("WRITE_WITHDRAWAL_CONFLICT");
+                assertThat(executionResult.path("structuredContent").path("maintenance_id").asText()).isEqualTo(id);
+                assertThat(demo.writeCount()).isEqualTo(calls + 1);
+                assertThat(withdraw(service, agent, key, ASSET).path("code").asText()).isEqualTo("WRITE_WITHDRAWAL_CONFLICT");
+            }
+        }
     }
 
     @Test

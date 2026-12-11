@@ -192,18 +192,18 @@ export interface Subject {
   enabled: boolean
 }
 
-export type WriteState = 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXECUTING' | 'SUCCEEDED' | 'UNKNOWN' | 'RECONCILED' | 'EXPIRED'
+export type WriteState = 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXECUTING' | 'SUCCEEDED' | 'UNKNOWN' | 'RECONCILED' | 'EXPIRED' | 'WITHDRAWN'
 export type ExternalOutcome = 'APPLIED' | 'NOT_APPLIED'
 
 export const writeStateNames: Record<WriteState, string> = {
   PENDING: '待审核', APPROVED: '已批准', REJECTED: '已驳回', EXECUTING: '执行中', SUCCEEDED: '已完成',
-  UNKNOWN: '待对账', RECONCILED: '已对账', EXPIRED: '已过期',
+  UNKNOWN: '待对账', RECONCILED: '已对账', EXPIRED: '已过期', WITHDRAWN: '已撤回',
 }
 
 export function writeStateTone(state: WriteState) {
   if (state === 'SUCCEEDED' || state === 'APPROVED' || state === 'RECONCILED') return 'ACTIVE'
   if (state === 'PENDING' || state === 'UNKNOWN') return 'CANDIDATE'
-  if (state === 'REJECTED' || state === 'EXPIRED') return 'REJECTED'
+  if (state === 'REJECTED' || state === 'EXPIRED' || state === 'WITHDRAWN') return 'REJECTED'
   return 'DRAFT'
 }
 

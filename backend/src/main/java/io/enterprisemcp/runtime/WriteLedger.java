@@ -27,6 +27,7 @@ public class WriteLedger {
 
     public record Detail(WriteRequest request, JsonNode arguments) {}
     record Status(String id, String tool, String asset, String state, Outcome reconciliation, JsonNode receipt) {}
+    private record AuthorizedWrite(WriteRequest request, String asset, JsonNode schema) {}
     record Reservation(WriteRequest request, JsonNode approvedArguments, JsonNode previousResult,
                        EmployeeAccounts.Execution execution) {}
     public enum Queue { REVIEW, RECONCILE }
@@ -128,6 +129,53 @@ public class WriteLedger {
             throw Problem.unavailable();
         }
         var stored = requests.byKey(view.tenant(), view.slug(), view.actor().subject(), key, false);
+        var authorized = authorize(view, stored, receiptSchema);
+        WriteRequest request = authorized.request();
+        String asset = authorized.asset();
+        String state = request.state().name();
+        if ((request.state() == State.PENDING || request.state() == State.APPROVED)
+                && (!matches(request, view.pointer())
+                        || !sameConnectionEpoch(request, connections.state(view.tenant(), request.connectionKey(), false))
+                        || !accounts.matches(view.request(), request, asset, false))) {
+            state = "STALE";
+        }
+        JsonNode receipt = request.state() == State.SUCCEEDED
+                ? payloads.open(view.tenant(), view.slug(), request.id(), RESULT, stored.result()) : null;
+        if (receipt != null && !Contracts.conforms(authorized.schema(), receipt)) {
+            receipt = null;
+        }
+        return json.write(new Status(request.id(), request.tool(), asset, state, request.reconciliation(), receipt));
+    }
+
+    @Transactional
+    public WriteRequest withdraw(View view, String key, String tool, String asset,
+                                 BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
+        if (!Checks.uuid(key) || !Checks.asset(asset)) {
+            throw Problem.unavailable();
+        }
+        requireCurrent(view.pointer(), store.lockPointer(view.tenant(), view.slug()));
+        if (!store.activeAgent(view.tenant(), view.actor().subject())) {
+            throw Problem.unavailable();
+        }
+        var stored = requests.byKey(view.tenant(), view.slug(), view.actor().subject(), key, true);
+        var authorized = authorize(view, stored, receiptSchema);
+        WriteRequest request = authorized.request();
+        if (!request.tool().equals(tool) || !authorized.asset().equals(asset)) {
+            throw Problem.unavailable();
+        }
+        if (request.state() == State.WITHDRAWN) {
+            return request;
+        }
+        if (request.state() != State.PENDING && request.state() != State.APPROVED) {
+            throw new Problem(409, "WRITE_WITHDRAWAL_CONFLICT", "Only pending or approved requests can be withdrawn.");
+        }
+        requests.withdraw(view.tenant(), view.slug(), request.id());
+        audit(view.request(), view.slug(), request, "WRITE_WITHDRAW", "WITHDRAWN");
+        return requests.get(view.tenant(), view.slug(), request.id(), false).request();
+    }
+
+    private AuthorizedWrite authorize(View view, WriteRequestStore.Stored stored,
+                                      BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
         if (stored == null) {
             throw Problem.unavailable();
         }
@@ -143,19 +191,7 @@ public class WriteLedger {
         if (!request.payloadHash().equals(json.hash(arguments))) {
             throw new Problem(503, "WRITE_DATA_UNAVAILABLE", "The stored parameters did not match the request.");
         }
-        String state = request.state().name();
-        if ((request.state() == State.PENDING || request.state() == State.APPROVED)
-                && (!matches(request, view.pointer())
-                        || !sameConnectionEpoch(request, connections.state(view.tenant(), request.connectionKey(), false))
-                        || !accounts.matches(view.request(), request, asset, false))) {
-            state = "STALE";
-        }
-        JsonNode receipt = request.state() == State.SUCCEEDED
-                ? payloads.open(view.tenant(), view.slug(), request.id(), RESULT, stored.result()) : null;
-        if (receipt != null && !Contracts.conforms(schema, receipt)) {
-            receipt = null;
-        }
-        return json.write(new Status(request.id(), request.tool(), asset, state, request.reconciliation(), receipt));
+        return new AuthorizedWrite(request, asset, schema);
     }
 
     @Transactional

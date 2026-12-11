@@ -25,8 +25,16 @@ class ApprovedWrites {
 
     JsonNode submit(View view, Operation operation, Tool tool, JsonNode arguments) {
         var request = ledger.reserve(view, operation, tool, arguments, false).request();
+        return summary(request, arguments.path("asset_id").textValue());
+    }
+
+    JsonNode withdraw(View view, String key, String tool, String asset, BiFunction<WriteRequest, String, JsonNode> receiptSchema) {
+        return summary(ledger.withdraw(view, key, tool, asset, receiptSchema), asset);
+    }
+
+    private JsonNode summary(WriteRequest request, String asset) {
         return JsonNodeFactory.instance.objectNode().put("id", request.id()).put("tool", request.tool())
-                .put("asset", arguments.path("asset_id").textValue()).put("state", request.state().name());
+                .put("asset", asset).put("state", request.state().name());
     }
 
     JsonNode invoke(View view, Operation operation, Tool tool, JsonNode arguments) {
@@ -43,6 +51,7 @@ class ApprovedWrites {
                 case UNKNOWN -> unknown(request);
                 case RECONCILED -> status(409, "WRITE_RECONCILED", request, "The operator recorded the external outcome.");
                 case EXPIRED -> status(409, "WRITE_EXPIRED", request, "The approval window expired.");
+                case WITHDRAWN -> status(409, "WRITE_WITHDRAWN", request, "The submitter withdrew the request.");
                 default -> new IllegalStateException("Unrecognized write workflow state");
             };
         }

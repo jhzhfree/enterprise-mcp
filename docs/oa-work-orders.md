@@ -49,6 +49,14 @@ sequenceDiagram
 
 响应的 `result.structuredContent` 包含审批编号 `id`、`tool`、`asset` 和 `state`。网关按同一调用主体、服务和请求键在审批台账中查找。尚未受理时创建 `PENDING` 记录，重复提交原参数时返回原记录，修改参数返回 `WRITE_KEY_CONFLICT`。网关在审批台账事务中决定处理方式。补交已批准申请时返回 `APPROVED`，业务执行仍由获批后的 `tools/call` 触发。授权、委托账号和发布版本检查在提交时照常执行。旧版网关不支持此方法，部署时先更新网关再启用 Hub 的补交入口。
 
+### 撤回原申请
+
+现代 MCP 客户端可在同一 `/modern` 地址调用 `io.enterprisemcp/writeRequests/withdraw`。将 `Mcp-Method` 和 JSON-RPC `method` 设为此方法，在 `params` 中传入 `name`（原工具键）、`request_key`（原请求键）和 `asset_id`（原工单）。网关复核当前服务、调用主体、工具和资产范围。委托写入还校验原员工委托主体。
+
+尚未过期的 `PENDING` 和 `APPROVED` 申请可以撤回。成功后返回原 `id`、`tool`、`asset` 及 `state=WITHDRAWN`，审批队列移除该申请，台账保留记录并写入 `WRITE_WITHDRAW` 审计事件。重复撤回已撤回的申请返回同一结果。若执行先取得审批台账的锁并开始，撤回返回 `WRITE_WITHDRAWAL_CONFLICT`，执行与回执按原流程处理。撤回先完成时，后续 `tools/call` 返回 `WRITE_WITHDRAWN`。撤回本身不调用 OA。
+
+Flyway V18 为现有审批台账增加 `WITHDRAWN` 状态。启用 Hub 的撤回入口前，所有网关实例都应能识别新状态。
+
 ## OA 实现约定
 
 - 使用 HTTPS 并验证入口的调用方。网关请求带有 `X-EMP-Assertion` 和个人 `Authorization: Bearer`。适配器复核签名、短期有效期、租户、操作、工单和 `executionAccount`，再核验 Bearer 对应该账号。示例使用 `BusinessAdapter` 完成这些校验。

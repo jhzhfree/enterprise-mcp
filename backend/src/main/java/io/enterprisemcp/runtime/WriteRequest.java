@@ -9,7 +9,7 @@ public record WriteRequest(String cursor, String id, String subject, String tool
                            Instant createdAt, Instant expiresAt, Instant updatedAt, Instant startedAt,
                            String connectionKey, long connectionEpoch, @JsonIgnore String employeeGrantId,
                            @JsonIgnore String employeePrincipal, String executionAccount) {
-    public enum State { PENDING, APPROVED, REJECTED, EXECUTING, SUCCEEDED, UNKNOWN, RECONCILED, EXPIRED }
+    public enum State { PENDING, APPROVED, REJECTED, EXECUTING, SUCCEEDED, UNKNOWN, RECONCILED, EXPIRED, WITHDRAWN }
     public enum Outcome { APPLIED, NOT_APPLIED }
 
     static Instant executionCutoff(Instant now) {

@@ -93,6 +93,11 @@ public class McpRuntime {
         return call(view, name, arguments, true);
     }
 
+    public JsonNode withdrawWrite(View view, String name, String key, String asset) {
+        return writes.withdraw(view, key, name, asset,
+                (request, storedAsset) -> writeReceiptSchema(view, request, storedAsset));
+    }
+
     private JsonNode call(View view, String name, JsonNode arguments, boolean submitOnly) {
         long start = System.nanoTime();
         String action = submitOnly ? "MCP_WRITE_SUBMIT" : "MCP_CALL";

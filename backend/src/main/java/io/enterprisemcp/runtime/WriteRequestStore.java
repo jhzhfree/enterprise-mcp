@@ -110,6 +110,13 @@ class WriteRequestStore {
                 """, tenant, service, id));
     }
 
+    void withdraw(String tenant, String service, String id) {
+        changed(jdbc.update("""
+                UPDATE emp_write_request SET state='WITHDRAWN',updated_at=UTC_TIMESTAMP(6)
+                WHERE tenant=? AND service=? AND id=? AND state IN ('PENDING','APPROVED') AND expires_at > UTC_TIMESTAMP(6)
+                """, tenant, service, id));
+    }
+
     void decide(String tenant, String service, String id, String reviewer, State state, String note) {
         changed(jdbc.update("""
                 UPDATE emp_write_request SET state=?,reviewer=?,review_note=?,updated_at=UTC_TIMESTAMP(6)
