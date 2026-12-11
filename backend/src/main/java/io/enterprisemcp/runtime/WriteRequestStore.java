@@ -36,13 +36,17 @@ class WriteRequestStore {
                 """, this::summary, tenant, service, before, limit);
     }
 
-    List<QueueItem> queue(String tenant, Queue queue, String service, boolean requestedOnly,
+    List<QueueItem> queue(String tenant, Queue queue, String service, String approvalId, boolean requestedOnly,
                           long before, int limit, Instant asOf) {
         var sql = new StringBuilder("SELECT service," + SUMMARY + " FROM emp_write_request WHERE tenant=? AND seq<?");
         var parameters = new ArrayList<Object>(List.of(tenant, before));
         if (service != null) {
             sql.append(" AND service=?");
             parameters.add(service);
+        }
+        if (approvalId != null) {
+            sql.append(" AND id=?");
+            parameters.add(approvalId);
         }
         if (queue == Queue.REVIEW) {
             sql.append("""

@@ -13,6 +13,8 @@ type QueueItem = { service: string; request: WriteRequest }
 const queue = ref<Queue>('REVIEW')
 const serviceFilter = ref('')
 const appliedService = ref('')
+const approvalFilter = ref('')
+const appliedApprovalId = ref('')
 const requestedOnly = ref(false)
 const appliedRequestedOnly = ref(false)
 const items = ref<QueueItem[]>([])
@@ -25,6 +27,7 @@ const loading = ref(true)
 async function load(append = false) {
   const params = new URLSearchParams({ queue: queue.value })
   if (appliedService.value) params.set('service', appliedService.value)
+  if (appliedApprovalId.value) params.set('approvalId', appliedApprovalId.value)
   if (queue.value === 'RECONCILE' && appliedRequestedOnly.value) params.set('requestedOnly', 'true')
   if (append && cursor.value) params.set('before', cursor.value)
   if (!append) {
@@ -56,6 +59,7 @@ function selectQueue(value: Queue) {
 
 function search() {
   appliedService.value = serviceFilter.value
+  appliedApprovalId.value = approvalFilter.value.toLowerCase()
   appliedRequestedOnly.value = requestedOnly.value
   notice.value = ''
   return load()
@@ -86,6 +90,9 @@ onMounted(() => load())
       <label>服务标识
         <input v-model.trim="serviceFilter" :disabled="loading" pattern="[a-z][a-z0-9\-]{2,62}" maxlength="63" placeholder="全部服务" />
       </label>
+      <label>审批号
+        <input v-model.trim="approvalFilter" :disabled="loading" pattern="[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}" maxlength="36" placeholder="全部审批" />
+      </label>
       <label v-if="queue === 'RECONCILE'" class="check-label">
         <input v-model="requestedOnly" type="checkbox" :disabled="loading" /> 仅员工请求
       </label>
@@ -110,7 +117,7 @@ onMounted(() => load())
     </div>
     <div v-else-if="!error" class="empty"><ClipboardCheck :size="25" /><h3>{{ loading ? '正在加载…' : appliedRequestedOnly ? '暂无员工请求的待对账申请' : '暂无' + queues[queue] + '申请' }}</h3></div>
     <div v-if="cursor" class="panel-footer">
-      <button type="button" class="secondary" :disabled="loading || serviceFilter !== appliedService || requestedOnly !== appliedRequestedOnly" @click="load(true)">加载更早申请</button>
+      <button type="button" class="secondary" :disabled="loading || serviceFilter !== appliedService || approvalFilter.toLowerCase() !== appliedApprovalId || requestedOnly !== appliedRequestedOnly" @click="load(true)">加载更早申请</button>
     </div>
   </section>
   <WriteRequestDialog v-if="selected" :api="api" :service="selected.service" :request-id="selected.request.id" :reviewer="true"

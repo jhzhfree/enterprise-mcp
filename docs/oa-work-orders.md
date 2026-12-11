@@ -41,7 +41,9 @@ sequenceDiagram
 3. 将 OA 连接和操作加入 `EMP_CONNECTORS_FILE` 指定的目录，用 `check-connectors` 预检。将查询与处理能力作为工具发布到 `oa-work-orders` 服务，审核并激活该版本。给员工主体授予连接、发现、调用以及相应工单号。处理能力另需 `submitWrite` 和 `EMP_ENABLE_WRITES=true`。员工 JWT 用当前专家和目标服务换取，由调用客户端持有。网关策略和 OA 的现时办理权限均须通过。[目录预检](production.md#上线前检查连接器目录) · [管理 API](openapi.yaml)
 4. 首次调用处理工具创建申请，返回 `WRITE_APPROVAL_REQUIRED` 及 `write_request_id`。审核人按载荷摘要确认工单号、版本、动作、意见和执行账号。审核通过后，提交人调用同一工具并使用原 `request_key` 与原参数。每次真实写入前，网关复核当前授权、连接与审批。
 
-调用方可用 `resources/read` 查询 `emp://write-requests/status?key=<原 request_key>`。`state=SUCCEEDED` 表示网关收到了符合合同的业务回执。使用 `receipt.outcome` 判断工单是否变更。若是 `STALE`，重新查询工单，确认新版本后使用新的请求键和新的审批。若网关返回 `WRITE_OUTCOME_UNKNOWN`，按原 `write_request_id` 与 OA 回执核对并对账。[状态与对账](integration.md#查询审批写入和对账状态)
+调用方可用 `resources/read` 查询 `emp://write-requests/status?key=<原 request_key>`。`expires_at` 为 UTC 审批截止时间，待审批或已批准的申请超过截止时间时返回 `EXPIRED`。`state=SUCCEEDED` 表示网关收到了符合合同的业务回执。使用 `receipt.outcome` 判断工单是否变更。若是 `STALE`，重新查询工单，确认新版本后使用新的请求键和新的审批。若网关返回 `WRITE_OUTCOME_UNKNOWN`，按原 `write_request_id` 与 OA 回执核对并对账。[状态与对账](integration.md#查询审批写入和对账状态)
+
+网关审核人可在 **跨服务审批 → 待审核 / 待对账** 输入完整审批号，或用 `GET /api/admin/v1/write-queue?queue=REVIEW&approvalId=<审批号>` 精确定位。搜索范围仍由所选队列、服务和审核人的租户限定。查询待对账时可叠加 `requestedOnly=true`。
 
 ### 只提交审批和恢复提交
 

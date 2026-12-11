@@ -1526,6 +1526,12 @@ class PublisherFlowTest {
         assertThat(filtered.path("nextCursor").isNull()).isTrue();
         assertThat(data(novaReviewer, "GET", filteredPage, null, 200).path("items")).isEmpty();
         request(port, author, "GET", API + filteredPage, null, 403);
+        String approvalId = request.path("id").asText();
+        String exact = filteredPage + "&approvalId=" + approvalId;
+        assertThat(data(reviewer, "GET", exact, null, 200).at("/items/0/request/id").asText()).isEqualTo(approvalId);
+        assertThat(data(reviewer, "GET", filteredPage + "&approvalId=" + unmarkedId, null, 200).path("items")).isEmpty();
+        assertThat(data(novaReviewer, "GET", exact, null, 200).path("items")).isEmpty();
+        request(port, reviewer, "GET", API + page + "&approvalId=not-a-uuid", null, 422);
         request(port, reviewer, "GET", API + "/write-queue?queue=REVIEW&requestedOnly=true", null, 422);
         assertThat(demo.writeCount()).isEqualTo(before + 1);
         data(reviewer, "POST", path + "/reconciliation", Map.of("outcome", "APPLIED",

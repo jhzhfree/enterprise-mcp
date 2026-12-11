@@ -1749,6 +1749,12 @@ paths:
         schema:
           type: boolean
           default: false
+      - name: approvalId
+        in: query
+        description: 精确匹配网关审批号。可与服务、队列和员工对账筛选叠加。
+        schema:
+          type: string
+          format: uuid
       - name: before
         in: query
         description: 上一页返回的 nextCursor。续页沿用原筛选条件。
