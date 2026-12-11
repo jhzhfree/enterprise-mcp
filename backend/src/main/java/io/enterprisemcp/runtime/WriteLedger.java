@@ -29,6 +29,7 @@ public class WriteLedger {
 
     public record Detail(WriteRequest request, JsonNode arguments) {}
     record Status(String id, String tool, String asset, String state, Outcome reconciliation, JsonNode receipt,
+                  @JsonProperty("expires_at") String expiresAt,
                   @JsonProperty("reconciliation_requested_at") String reconciliationRequestedAt) {}
     private record TimelineEvent(String event, String at) {}
     private record Timeline(String id, String tool, String asset, List<TimelineEvent> events) {}
@@ -151,6 +152,7 @@ public class WriteLedger {
         }
         var requestedAt = request.reconciliationRequestedAt();
         return json.write(new Status(request.id(), request.tool(), asset, state, request.reconciliation(), receipt,
+                request.expiresAt().toString(),
                 requestedAt == null ? null : requestedAt.toString()));
     }
 

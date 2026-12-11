@@ -1484,7 +1484,10 @@ class PublisherFlowTest {
         String path = MANAGE + service + "/write-requests/" + request.path("id").asText();
         assertThat(writeStatusReply(service, colleague, key).at("/error/code").intValue()).isEqualTo(-32002);
         assertThat(writeResourceReply(service, colleague, "timeline", key).at("/error/code").intValue()).isEqualTo(-32002);
-        assertThat(writeStatus(service, submitter, key).path("state").textValue()).isEqualTo("PENDING");
+        var pendingStatus = writeStatus(service, submitter, key);
+        assertThat(pendingStatus.path("state").textValue()).isEqualTo("PENDING");
+        assertThat(Instant.parse(pendingStatus.path("expires_at").textValue()))
+                .isEqualTo(Instant.parse(request.path("expiresAt").textValue()));
         String reconcileMethod = "io.enterprisemcp/writeRequests/requestReconciliation";
         var input = Map.<String, Object>of("name", WRITE_TOOL, "request_key", key, "asset_id", ASSET);
         assertThat(modernWrite(service, submitter, reconcileMethod, input).path("code").asText())
