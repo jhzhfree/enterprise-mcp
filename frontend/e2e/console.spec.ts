@@ -432,12 +432,55 @@ test('审核人从跨服务审批批准工单，Agent 以同一请求标识完�
   expect(executed.isError).toBe(false)
   expect(executed.structuredContent.status).toBe('queued')
   expect((await call()).structuredContent.maintenance_id).toBe(executed.structuredContent.maintenance_id)
+  const history = await admin('REVIEWER', 'GET', route + '/write-requests', undefined, 200)
+  await page.getByLabel('服务标识', { exact: true }).clear()
+  await page.getByLabel('审批号', { exact: true }).fill(history.items[0].id)
+  await page.getByRole('button', { name: '按审批号打开记录' }).click()
+  await expect(dialog.getByText('已完成', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await page.getByRole('button', { name: 'MCP 服务', exact: true }).click()
   await page.getByRole('button', { name: '打开 ' + title }).click()
   await page.getByRole('navigation', { name: '服务管理' }).getByRole('button', { name: '业务审批' }).click()
   await expect(page.getByRole('cell', { name: '已完成' })).toBeVisible()
   await page.getByRole('button', { name: '打开申请' }).click()
   await expect(dialog.getByText('已完成', { exact: true })).toBeVisible()
+})
+
+test('审核人须选择对账结论，冲突后显示其他审核人的结果', async ({ page }) => {
+  const id = randomUUID()
+  const service = 'oa-work-orders'
+  const item = {
+    id, state: 'UNKNOWN', tool: 'process_oa_work_order', subject: 'finance-user',
+    expiresAt: '2026-12-11T07:01:00Z', createdAt: '2026-12-11T06:46:00Z',
+  }
+  let changed = false
+  await page.route('**/api/admin/v1/write-queue?**', route => route.fulfill({
+    json: { data: { items: route.request().url().includes('RECONCILE') ? [{ service, request: item }] : [], nextCursor: null } },
+  }))
+  const path = '**/api/admin/v1/services/' + service + '/write-requests/' + id
+  await page.route(path, route => route.fulfill({ json: {
+    data: { request: changed ? { ...item, state: 'RECONCILED', reconciliation: 'APPLIED',
+      reconciledBy: 'other-reviewer', reconciliationNote: '已核对 OA 台账' } : item },
+  } }))
+  await page.route(path + '/reconciliation', route => {
+    expect(route.request().postDataJSON()).toEqual({ outcome: 'NOT_APPLIED', evidence: '核对模拟工单' })
+    changed = true
+    return route.fulfill({ status: 409, json: { detail: '已由其他审核人处理' } })
+  })
+  await page.goto('/')
+  await login(page, 'REVIEWER')
+  await page.getByRole('button', { name: '跨服务审批', exact: true }).click()
+  await page.getByRole('button', { name: '待对账', exact: true }).click()
+  await page.getByRole('button', { name: '打开申请' }).click()
+  const dialog = page.getByRole('dialog')
+  const submit = dialog.getByRole('button', { name: '确认对账' })
+  await dialog.getByLabel('对账证据').fill('核对模拟工单')
+  await expect(submit).toBeDisabled()
+  await dialog.getByLabel('外部结果').selectOption('NOT_APPLIED')
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toContainText('已由其他审核人处理')
+  await expect(dialog.getByText('已对账', { exact: true })).toBeVisible()
+  await expect(submit).toHaveCount(0)
 })
 
 test('ERP 撤权可按员工查询，审核员登记人工核对并打开审计', async ({ page }) => {

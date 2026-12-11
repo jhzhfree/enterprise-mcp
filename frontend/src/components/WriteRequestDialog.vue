@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { type Api, describeError } from '../api'
+import { type Api, ApiError, describeError } from '../api'
 import { type ExternalOutcome, type WriteDetail, timeLabel, writeStateNames, writeStateTone } from '../types'
 import Modal from './Modal.vue'
 
@@ -10,7 +10,7 @@ const path = '/services/' + encodeURIComponent(props.service) + '/write-requests
 const current = ref<WriteDetail>()
 const note = ref('')
 const evidence = ref('')
-const outcome = ref<ExternalOutcome>('APPLIED')
+const outcome = ref<ExternalOutcome | ''>('')
 const error = ref('')
 const busy = ref(true)
 
@@ -32,7 +32,7 @@ async function decide(approve: boolean) {
 }
 
 async function reconcile() {
-  if (!evidence.value) return
+  if (busy.value || !outcome.value || !evidence.value) return
   await apply('/reconciliation', { outcome: outcome.value, evidence: evidence.value }, '已记录外部执行结果。')
 }
 
@@ -44,6 +44,17 @@ async function apply(route: string, form: object, message: string) {
     emit('changed', message)
   } catch (failure) {
     error.value = describeError(failure)
+    if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404 || failure.status === 409)) {
+      current.value = undefined
+      outcome.value = ''
+      if (failure.status === 409) {
+        try {
+          current.value = await props.api<WriteDetail>(path)
+        } catch (refreshFailure) {
+          error.value = describeError(refreshFailure)
+        }
+      }
+    }
   } finally {
     busy.value = false
   }
@@ -76,9 +87,9 @@ async function apply(route: string, form: object, message: string) {
         </div>
       </form>
       <form v-if="reviewer && current.request.state === 'UNKNOWN'" class="form-stack" @submit.prevent="reconcile">
-        <label>外部结果<select v-model="outcome"><option value="APPLIED">已执行</option><option value="NOT_APPLIED">未执行</option></select></label>
+        <label>外部结果<select v-model="outcome" required :disabled="busy"><option disabled value="">请选择核实后的结论</option><option value="APPLIED">已执行</option><option value="NOT_APPLIED">未执行</option></select></label>
         <label>对账证据<textarea v-model.trim="evidence" maxlength="400" rows="3" required placeholder="工单编号或外部查询记录" /></label>
-        <div class="form-actions"><button class="primary" :disabled="busy || !evidence">确认对账</button></div>
+        <div class="form-actions"><button class="primary" :disabled="busy || !outcome || !evidence">确认对账</button></div>
       </form>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>

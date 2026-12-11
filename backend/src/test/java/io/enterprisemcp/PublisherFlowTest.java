@@ -1534,8 +1534,11 @@ class PublisherFlowTest {
         request(port, reviewer, "GET", API + page + "&approvalId=not-a-uuid", null, 422);
         request(port, reviewer, "GET", API + "/write-queue?queue=REVIEW&requestedOnly=true", null, 422);
         assertThat(demo.writeCount()).isEqualTo(before + 1);
+        data(reviewer, "POST", path + "/reconciliation", Map.of("evidence", "No selected outcome"), 422);
         data(reviewer, "POST", path + "/reconciliation", Map.of("outcome", "APPLIED",
                 "evidence", "Private operator evidence"), 200);
+        data(reviewer, "POST", path + "/reconciliation", Map.of("outcome", "NOT_APPLIED",
+                "evidence", "The record already has a conclusion"), 409);
         var status = writeStatus(service, submitter, key);
         assertThat(data(reviewer, "GET", filteredPage, null, 200).path("items")).isEmpty();
         String reference = "/write-requests/" + approvalId + "/reference";
