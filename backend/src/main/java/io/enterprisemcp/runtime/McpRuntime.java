@@ -24,6 +24,11 @@ public class McpRuntime {
     private static final String WRITE_TIMELINE_URI = "emp://write-requests/timeline?key=";
     private static final Pattern JIRA_PROJECT = Pattern.compile("[A-Z][A-Z0-9_]{0,31}");
     private static final Pattern GITLAB_PROJECT = Pattern.compile("[1-9][0-9]{0,17}");
+    private static final Map<String, String> GITLAB_READS = Map.of(
+            "get_gitlab_project", "gitlab_project_read",
+            "list_gitlab_merge_requests", "gitlab_merge_request_list",
+            "get_gitlab_merge_request", "gitlab_merge_request_read",
+            "list_gitlab_pipelines", "gitlab_pipeline_list");
     private final RuntimeSnapshot snapshots;
     private final PublisherStore store;
     private final CapabilityContracts contracts;
@@ -214,8 +219,7 @@ public class McpRuntime {
 
     /** Return numeric project IDs for the published fixed-account GitLab reads. */
     public List<String> gitlabProjectGrants(View view, Tool tool) {
-        if (!(tool.key().equals("get_gitlab_project") && tool.operation().equals("gitlab_project_read"))
-                && !(tool.key().equals("list_gitlab_merge_requests") && tool.operation().equals("gitlab_merge_request_list"))) {
+        if (!tool.operation().equals(GITLAB_READS.get(tool.key()))) {
             return null;
         }
         return fixedReadAssetGrants(view, tool, GITLAB_PROJECT);

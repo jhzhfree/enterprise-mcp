@@ -70,3 +70,33 @@ class GitLabAdapterTest(unittest.TestCase):
         self.gitlab._opener.open.side_effect = HTTPError("https://git.example.test", 503, "Upstream error", {}, None)
         with self.assertRaises(ValueError):
             self.gitlab.project(self.caller, {})
+
+    def test_pipeline_filters_are_exact_and_projection_is_limited(self):
+        row = {"project_id": 101, "id": 300, "ref": "main", "status": "success",
+               "updated_at": "2026-12-12T09:00:00Z", "variables": "private"}
+        self.reply([row], "2")
+        result = self.gitlab.pipelines(self.caller, {"page": "1", "ref": "main", "status": "success"})
+        self.assertTrue(result["hasMore"])
+        self.assertEqual(result["pipelines"][0], {"id": "300", "ref": "main", "status": "success",
+                         "updatedAt": "2026-12-12T09:00:00+00:00"})
+        target = urlsplit(self.gitlab._opener.open.call_args.args[0].full_url)
+        self.assertTrue(target.path.endswith("/101/pipelines"))
+        self.assertEqual(parse_qs(target.query)["status"], ["success"])
+        for malformed in ({"project_id": 202}, {"status": "failed"}, {"ref": "develop"}):
+            self.reply([{**row, **malformed}])
+            with self.assertRaises(ValueError):
+                self.gitlab.pipelines(self.caller, {"ref": "main", "status": "success"})
+
+    def test_merge_detail_checks_iid_and_projects_and_supports_older_draft_flag(self):
+        row = {"iid": 5, "target_project_id": 101, "source_project_id": 304, "state": "opened", "title": "Review",
+               "updated_at": "2026-12-12T09:00:00Z", "work_in_progress": True, "source_branch": "feat/one",
+               "target_branch": "main", "diff": "private"}
+        self.reply(row)
+        detail = self.gitlab.merge_request(self.caller, {"iid": "5"})
+        self.assertTrue(detail["draft"])
+        self.assertEqual(detail["sourceBranch"], "feat/one")
+        self.assertNotIn("diff", detail)
+        self.assertTrue(self.gitlab._opener.open.call_args.args[0].full_url.endswith("/101/merge_requests/5"))
+        self.reply({**row, "iid": 6})
+        with self.assertRaises(ValueError):
+            self.gitlab.merge_request(self.caller, {"iid": "5"})

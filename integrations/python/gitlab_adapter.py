@@ -17,13 +17,19 @@ from enterprise_mcp_adapter import Caller, ReadAdapter, http_handler
 _PROJECT = re.compile(r"[1-9][0-9]{0,17}")
 _PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+")
 _STATES = {"opened", "closed", "merged", "locked"}
+_PIPELINE_STATES = frozenset(("created", "waiting_for_resource", "preparing", "pending", "running",
+                             "success", "failed", "canceled", "skipped", "manual", "scheduled"))
+_REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}")
 _PAGE_LIMIT = 100
 _PER_PAGE = 10
 _MAX_RESPONSE = 128 * 1024
 _OPERATIONS = {
     "gitlab_project_read": ("/gitlab/projects/{asset}", {}),
     "gitlab_merge_request_list": ("/gitlab/projects/{asset}/merge-requests", {"page": "page", "state": "state"}),
+    "gitlab_merge_request_read": ("/gitlab/projects/{asset}/merge-request", {"iid": "iid"}),
+    "gitlab_pipeline_list": ("/gitlab/projects/{asset}/pipelines", {"page": "page", "status": "status", "ref": "ref"}),
 }
+_OPTIONAL_OPERATIONS = {"gitlab_merge_request_read", "gitlab_pipeline_list"}
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -45,6 +51,36 @@ def _text(value, limit: int, *, allow_empty: bool = False) -> str:
     if not isinstance(value, str) or len(value) > limit or (not allow_empty and not value.strip()):
         raise ValueError("GitLab returned invalid metadata.")
     return value
+
+
+def _updated(value) -> str:
+    updated = datetime.fromisoformat(_text(value, 40).replace("Z", "+00:00"))
+    if updated.utcoffset() is None:
+        raise ValueError("GitLab returned an invalid date.")
+    return updated.isoformat()
+
+
+def _page(value: str) -> int | None:
+    if re.fullmatch(r"[1-9][0-9]{0,2}", value) and int(value) <= _PAGE_LIMIT:
+        return int(value)
+    return None
+
+
+def _has_more(number: int, rows: list, next_page: str | None) -> bool:
+    if next_page not in (None, "", str(number + 1)):
+        raise ValueError("GitLab returned an invalid next page.")
+    return number < _PAGE_LIMIT and bool(rows) and (
+        next_page == str(number + 1) or (next_page is None and len(rows) == _PER_PAGE)
+    )
+
+
+def _merge_request_row(row, project: str) -> dict:
+    if (not isinstance(row, dict) or type(row.get("target_project_id")) is not int
+            or str(row["target_project_id"]) != project or type(row.get("iid")) is not int
+            or not 0 < row["iid"] < 10**18 or row.get("state") not in _STATES):
+        raise ValueError("GitLab returned an out-of-scope merge request.")
+    return {"iid": str(row["iid"]), "title": _text(row.get("title"), 256),
+            "state": row["state"], "updatedAt": _updated(row.get("updated_at"))}
 
 
 class GitLabProjects:
@@ -99,12 +135,10 @@ class GitLabProjects:
         }
 
     def merge_requests(self, caller: Caller, query: dict) -> dict | None:
-        page = query.get("page", "1")
+        number = _page(query.get("page", "1"))
         state = query.get("state", "opened")
-        if (not _PROJECT.fullmatch(caller.asset) or not re.fullmatch(r"[1-9][0-9]{0,2}", page)
-                or int(page) > _PAGE_LIMIT or state not in ("opened", "closed", "merged", "all")):
+        if (not _PROJECT.fullmatch(caller.asset) or number is None or state not in ("opened", "closed", "merged", "all")):
             return None
-        number = int(page)
         data, next_page = self._get(f"{caller.asset}/merge_requests", {
             "scope": "all", "state": state, "page": number, "per_page": _PER_PAGE,
             "order_by": "updated_at", "sort": "desc",
@@ -113,32 +147,65 @@ class GitLabProjects:
             return None
         if not isinstance(data, list) or len(data) > _PER_PAGE:
             raise ValueError("GitLab returned an invalid merge request list.")
+        rows = [_merge_request_row(item, caller.asset) for item in data]
+        if len({item["iid"] for item in rows}) != len(rows) or any(state != "all" and item["state"] != state for item in rows):
+            raise ValueError("GitLab returned an out-of-scope merge request list.")
+        return {"projectId": caller.asset, "page": number, "mergeRequests": rows,
+                "hasMore": _has_more(number, rows, next_page)}
+
+    def merge_request(self, caller: Caller, query: dict) -> dict | None:
+        iid = query.get("iid", "")
+        if not _PROJECT.fullmatch(caller.asset) or not _PROJECT.fullmatch(iid):
+            return None
+        data, _ = self._get(f"{caller.asset}/merge_requests/{iid}")
+        if data is None:
+            return None
+        row = _merge_request_row(data, caller.asset)
+        draft = data.get("draft", data.get("work_in_progress"))
+        if row["iid"] != iid or type(draft) is not bool:
+            raise ValueError("GitLab returned an invalid merge request.")
+        return {"projectId": caller.asset, **row,
+                "sourceBranch": _text(data.get("source_branch"), 255),
+                "targetBranch": _text(data.get("target_branch"), 255), "draft": draft}
+
+    def pipelines(self, caller: Caller, query: dict) -> dict | None:
+        number = _page(query.get("page", "1"))
+        status, ref = query.get("status"), query.get("ref")
+        if (not _PROJECT.fullmatch(caller.asset) or number is None
+                or (status is not None and status not in _PIPELINE_STATES)
+                or (ref is not None and not _REF.fullmatch(ref))):
+            return None
+        parameters = {"page": number, "per_page": _PER_PAGE, "order_by": "id", "sort": "desc"}
+        parameters.update({name: value for name, value in (("status", status), ("ref", ref)) if value is not None})
+        data, next_page = self._get(f"{caller.asset}/pipelines", parameters)
+        if data is None:
+            return None
+        if not isinstance(data, list) or len(data) > _PER_PAGE:
+            raise ValueError("GitLab returned an invalid pipeline list.")
         rows, seen = [], set()
-        for row in data:
-            if (not isinstance(row, dict) or type(row.get("target_project_id")) is not int
-                    or str(row["target_project_id"]) != caller.asset or type(row.get("iid")) is not int
-                    or not 0 < row["iid"] < 10**18 or row["iid"] in seen
-                    or row.get("state") not in _STATES or (state != "all" and row["state"] != state)):
-                raise ValueError("GitLab returned an out-of-scope merge request.")
-            updated = datetime.fromisoformat(_text(row.get("updated_at"), 40).replace("Z", "+00:00"))
-            if updated.utcoffset() is None:
-                raise ValueError("GitLab returned an invalid merge request date.")
-            seen.add(row["iid"])
-            rows.append({"iid": str(row["iid"]), "title": _text(row.get("title"), 256),
-                         "state": row["state"], "updatedAt": updated.isoformat()})
-        if next_page not in (None, "", str(number + 1)):
-            raise ValueError("GitLab returned an invalid next page.")
-        has_more = number < _PAGE_LIMIT and bool(rows) and (
-            next_page == str(number + 1) or (next_page is None and len(rows) == _PER_PAGE)
-        )
-        return {"projectId": caller.asset, "page": number, "mergeRequests": rows, "hasMore": has_more}
+        for item in data:
+            if (not isinstance(item, dict) or type(item.get("project_id")) is not int
+                    or str(item["project_id"]) != caller.asset or type(item.get("id")) is not int
+                    or not 0 < item["id"] < 10**18 or item["id"] in seen
+                    or item.get("status") not in _PIPELINE_STATES
+                    or (status is not None and item["status"] != status)
+                    or (ref is not None and item.get("ref") != ref)):
+                raise ValueError("GitLab returned an out-of-scope pipeline.")
+            seen.add(item["id"])
+            rows.append({"id": str(item["id"]), "ref": _text(item.get("ref"), 255),
+                         "status": item["status"], "updatedAt": _updated(item.get("updated_at"))})
+        return {"projectId": caller.asset, "page": number, "pipelines": rows,
+                "hasMore": _has_more(number, rows, next_page)}
 
 
 def build_adapter(catalog: dict, gitlab: GitLabProjects, *, secrets=None) -> ReadAdapter:
     definitions = []
-    handlers = {"gitlab_project_read": gitlab.project, "gitlab_merge_request_list": gitlab.merge_requests}
+    available = {"gitlab_project_read": gitlab.project, "gitlab_merge_request_list": gitlab.merge_requests,
+                 "gitlab_merge_request_read": gitlab.merge_request, "gitlab_pipeline_list": gitlab.pipelines}
     for key, (path, query) in _OPERATIONS.items():
         definition = [row for row in catalog["operations"] if row.get("key") == key]
+        if not definition and key in _OPTIONAL_OPERATIONS:
+            continue
         if len(definition) != 1 or definition[0].get("path") != path or definition[0].get("query") != query:
             raise ValueError("Use the approved GitLab operation paths and parameters.")
         entry = definition[0]
@@ -149,7 +216,7 @@ def build_adapter(catalog: dict, gitlab: GitLabProjects, *, secrets=None) -> Rea
         definitions.append({**entry, "tenants": [connection.get("tenant")],
                             "assertionKeyEnv": connection.get("assertionKeyEnv"),
                             "credentialEnv": connection["credentialEnv"]})
-    return ReadAdapter(definitions, handlers, secrets=secrets)
+    return ReadAdapter(definitions, {entry["key"]: available[entry["key"]] for entry in definitions}, secrets=secrets)
 
 
 def main():

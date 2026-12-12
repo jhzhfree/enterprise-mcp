@@ -1,0 +1,88 @@
+{
+  "kind": "TOOL",
+  "key": "get_gitlab_merge_request",
+  "title": "读取 GitLab 单条合并请求",
+  "operation": "gitlab_merge_request_read",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "iid": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      }
+    },
+    "required": [
+      "asset_id",
+      "iid"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "iid": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "state": {
+        "type": "string",
+        "enum": [
+          "opened",
+          "closed",
+          "merged",
+          "locked"
+        ]
+      },
+      "updated_at": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 40
+      },
+      "source_branch": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "target_branch": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "draft": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "asset_id",
+      "iid",
+      "title",
+      "state",
+      "updated_at",
+      "source_branch",
+      "target_branch",
+      "draft"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "101",
+    "iid": "11"
+  }
+}

@@ -79,6 +79,75 @@
         ],
         "hasMore": false
       }
+    },
+    {
+      "key": "gitlab_merge_request_read",
+      "title": "读取 GitLab 单条合并请求",
+      "connection": "gitlab-test",
+      "path": "/gitlab/projects/{asset}/merge-request",
+      "query": {
+        "iid": "iid"
+      },
+      "output": {
+        "asset_id": "/projectId",
+        "iid": "/iid",
+        "title": "/title",
+        "state": "/state",
+        "updated_at": "/updatedAt",
+        "source_branch": "/sourceBranch",
+        "target_branch": "/targetBranch",
+        "draft": "/draft"
+      },
+      "timeoutMs": 3500,
+      "fixture": {
+        "projectId": "101",
+        "iid": "11",
+        "title": "更新审批页面",
+        "state": "opened",
+        "updatedAt": "2026-12-12T08:00:00+00:00",
+        "sourceBranch": "feat/form",
+        "targetBranch": "main",
+        "draft": true
+      }
+    },
+    {
+      "key": "gitlab_pipeline_list",
+      "title": "读取 GitLab 流水线状态",
+      "connection": "gitlab-test",
+      "path": "/gitlab/projects/{asset}/pipelines",
+      "query": {
+        "page": "page",
+        "status": "status",
+        "ref": "ref"
+      },
+      "output": {
+        "asset_id": "/projectId",
+        "page": "/page",
+        "pipelines": "/pipelines",
+        "has_more": "/hasMore"
+      },
+      "rowOutput": {
+        "pipelines": {
+          "id": "/id",
+          "ref": "/ref",
+          "status": "/status",
+          "updated_at": "/updatedAt"
+        }
+      },
+      "timeoutMs": 3500,
+      "fixture": {
+        "projectId": "101",
+        "page": 1,
+        "pipelines": [
+          {
+            "id": "500",
+            "ref": "main",
+            "status": "success",
+            "updatedAt": "2026-12-12T08:00:00+00:00"
+          }
+        ],
+        "hasMore": false
+      }
     }
   ]
 }
