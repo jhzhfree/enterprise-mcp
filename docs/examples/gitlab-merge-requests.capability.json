@@ -1,0 +1,104 @@
+{
+  "kind": "TOOL",
+  "key": "list_gitlab_merge_requests",
+  "title": "读取 GitLab 合并请求列表",
+  "operation": "gitlab_merge_request_list",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "maxLength": 18,
+        "minLength": 1
+      },
+      "page": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100
+      },
+      "state": {
+        "type": "string",
+        "enum": [
+          "opened",
+          "closed",
+          "merged",
+          "all"
+        ]
+      }
+    },
+    "required": [
+      "asset_id"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "maxLength": 18,
+        "minLength": 1
+      },
+      "page": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100
+      },
+      "merge_requests": {
+        "type": "array",
+        "maxItems": 10,
+        "items": {
+          "type": "object",
+          "properties": {
+            "iid": {
+              "type": "string",
+              "maxLength": 18,
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "opened",
+                "closed",
+                "merged",
+                "locked"
+              ]
+            },
+            "updated_at": {
+              "type": "string",
+              "maxLength": 40,
+              "minLength": 1
+            }
+          },
+          "required": [
+            "iid",
+            "title",
+            "state",
+            "updated_at"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "has_more": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "asset_id",
+      "page",
+      "merge_requests",
+      "has_more"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "101",
+    "page": 1,
+    "state": "opened"
+  }
+}

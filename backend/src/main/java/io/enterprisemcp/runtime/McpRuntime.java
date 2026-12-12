@@ -23,6 +23,7 @@ public class McpRuntime {
     private static final String WRITE_STATUS_URI = "emp://write-requests/status?key=";
     private static final String WRITE_TIMELINE_URI = "emp://write-requests/timeline?key=";
     private static final Pattern JIRA_PROJECT = Pattern.compile("[A-Z][A-Z0-9_]{0,31}");
+    private static final Pattern GITLAB_PROJECT = Pattern.compile("[1-9][0-9]{0,17}");
     private final RuntimeSnapshot snapshots;
     private final PublisherStore store;
     private final CapabilityContracts contracts;
@@ -208,6 +209,19 @@ public class McpRuntime {
                 && !(tool.key().equals("search_jira_issues") && tool.operation().equals("jira_issue_search"))) {
             return null;
         }
+        return fixedReadAssetGrants(view, tool, JIRA_PROJECT);
+    }
+
+    /** Return numeric project IDs for the published fixed-account GitLab reads. */
+    public List<String> gitlabProjectGrants(View view, Tool tool) {
+        if (!(tool.key().equals("get_gitlab_project") && tool.operation().equals("gitlab_project_read"))
+                && !(tool.key().equals("list_gitlab_merge_requests") && tool.operation().equals("gitlab_merge_request_list"))) {
+            return null;
+        }
+        return fixedReadAssetGrants(view, tool, GITLAB_PROJECT);
+    }
+
+    private List<String> fixedReadAssetGrants(View view, Tool tool, Pattern assetPattern) {
         var grant = permissions(view, tool);
         if (!grant.discover() || !grant.use()) {
             return null;
@@ -218,7 +232,7 @@ public class McpRuntime {
         }
         var assetRule = tool.inputSchema().path("properties").path("asset_id");
         return grant.scope().allowedAssets().stream()
-                .filter(project -> JIRA_PROJECT.matcher(project).matches())
+                .filter(project -> assetPattern.matcher(project).matches())
                 .filter(project -> Contracts.conformsScalar(assetRule, TextNode.valueOf(project)))
                 .sorted().toList();
     }

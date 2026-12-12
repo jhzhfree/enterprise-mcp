@@ -1,0 +1,58 @@
+{
+  "kind": "TOOL",
+  "key": "get_gitlab_project",
+  "title": "读取 GitLab 项目摘要",
+  "operation": "gitlab_project_read",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "maxLength": 18,
+        "minLength": 1
+      }
+    },
+    "required": [
+      "asset_id"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "maxLength": 18,
+        "minLength": 1
+      },
+      "path": {
+        "type": "string",
+        "maxLength": 256,
+        "minLength": 1
+      },
+      "name": {
+        "type": "string",
+        "maxLength": 256,
+        "minLength": 1
+      },
+      "default_branch": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "archived": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "asset_id",
+      "path",
+      "name",
+      "default_branch",
+      "archived"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "101"
+  }
+}

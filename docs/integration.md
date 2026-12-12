@@ -299,6 +299,10 @@ Modern `tools/list` 的已发现工具在 `_meta.io.enterprisemcp/invocationGran
 
 客户端可在 Modern `tools/list` 的 `params._meta` 设置 `io.enterprisemcp/includeJiraProjectGrants` 为 `true`。对使用固定账号的 `get_jira_issue` 和 `list_jira_issues`，网关在工具 `_meta.io.enterprisemcp/jiraProjectGrants` 返回当前主体获准调用且符合输入约束的项目键。每个工具分别计算范围。该目录读取网关授权，实际访问仍由网关和 Jira 复核。部署沿用现有发布及授权配置。
 
+### 自建 GitLab 项目与合并请求
+
+可发布项目摘要和合并请求列表。网关按员工工作负载和数字项目 ID 授权，适配器调用固定 GitLab 站点并返回允许的字段。[GitLab 部署、工具与授权](gitlab-read.md)
+
 ### 同一适配器接入查询与审批写入
 
 自定义 OA 的工单查询、完成与退回可采用独立的 HTTPS 合同，并使用当前员工的 OA 账号执行。[自定义 OA 工单接入](oa-work-orders.md)

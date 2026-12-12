@@ -34,6 +34,8 @@ final class ModernCapabilities implements McpFeature {
     private static final String INVOCATION_GRANT = "io.enterprisemcp/invocationGranted";
     private static final String INCLUDE_JIRA_PROJECTS = "io.enterprisemcp/includeJiraProjectGrants";
     private static final String JIRA_PROJECT_GRANTS = "io.enterprisemcp/jiraProjectGrants";
+    private static final String INCLUDE_GITLAB_PROJECTS = "io.enterprisemcp/includeGitLabProjectGrants";
+    private static final String GITLAB_PROJECT_GRANTS = "io.enterprisemcp/gitlabProjectGrants";
     private final ObjectMapper mapper;
     private final McpRuntime runtime;
 
@@ -77,12 +79,13 @@ final class ModernCapabilities implements McpFeature {
             case METHOD_TOOLS_LIST -> {
                 var page = runtime.discover(view, Kind.TOOL, cursor(params));
                 boolean includeJiraProjects = params.path("_meta").path(INCLUDE_JIRA_PROJECTS).booleanValue();
+                boolean includeGitlabProjects = params.path("_meta").path(INCLUDE_GITLAB_PROJECTS).booleanValue();
                 yield ListToolsResult.builder(page.items().stream().map(Tool.class::cast)
                         .map(tool -> McpSchema.Tool.builder(tool.key(), schema(tool.inputSchema()))
                                 .title(tool.title()).description(tool.description()).outputSchema(schema(tool.outputSchema()))
                                 .annotations(ToolAnnotations.builder().readOnlyHint(runtime.readOnly(view, tool)).destructiveHint(false)
                                         .idempotentHint(true).openWorldHint(true).build())
-                                .meta(toolMetadata(view, tool, includeJiraProjects)).build())
+                                .meta(toolMetadata(view, tool, includeJiraProjects, includeGitlabProjects)).build())
                         .toList()).nextCursor(page.nextCursor()).ttlMs(0).cacheScope(CacheScope.PRIVATE).build();
             }
             case METHOD_TOOLS_CALL -> toolResult(() -> runtime.call(view, required(params, "name", 64), arguments(params)));
@@ -127,12 +130,18 @@ final class ModernCapabilities implements McpFeature {
         };
     }
 
-    private Map<String, Object> toolMetadata(View view, Tool tool, boolean includeJiraProjects) {
+    private Map<String, Object> toolMetadata(View view, Tool tool, boolean includeJiraProjects, boolean includeGitlabProjects) {
         boolean invocationGranted = runtime.invocationGranted(view, tool);
         if (includeJiraProjects && invocationGranted) {
             var projects = runtime.jiraProjectGrants(view, tool);
             if (projects != null) {
                 return Map.of(INVOCATION_GRANT, true, JIRA_PROJECT_GRANTS, projects);
+            }
+        }
+        if (includeGitlabProjects && invocationGranted) {
+            var projects = runtime.gitlabProjectGrants(view, tool);
+            if (projects != null) {
+                return Map.of(INVOCATION_GRANT, true, GITLAB_PROJECT_GRANTS, projects);
             }
         }
         return Map.of(INVOCATION_GRANT, invocationGranted);

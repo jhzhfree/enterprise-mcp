@@ -1,0 +1,84 @@
+{
+  "systems": [
+    {
+      "key": "gitlab",
+      "tenant": "acme",
+      "name": "GitLab 项目"
+    }
+  ],
+  "connections": [
+    {
+      "key": "gitlab-test",
+      "tenant": "acme",
+      "system": "gitlab",
+      "environment": "TEST",
+      "origin": "https://gitlab-adapter.example.internal:9443",
+      "pinnedIpv4": "10.42.0.33",
+      "allowPrivate": true,
+      "assertionKeyEnv": "EMP_UPSTREAM_GITLAB_ASSERTION",
+      "credentialEnv": "EMP_UPSTREAM_GITLAB_ADAPTER_TOKEN"
+    }
+  ],
+  "operations": [
+    {
+      "key": "gitlab_project_read",
+      "title": "读取 GitLab 项目摘要",
+      "connection": "gitlab-test",
+      "path": "/gitlab/projects/{asset}",
+      "query": {},
+      "output": {
+        "asset_id": "/projectId",
+        "path": "/path",
+        "name": "/name",
+        "default_branch": "/defaultBranch",
+        "archived": "/archived"
+      },
+      "timeoutMs": 3500,
+      "fixture": {
+        "projectId": "101",
+        "path": "procurement/portal",
+        "name": "Procurement Portal",
+        "defaultBranch": "main",
+        "archived": false
+      }
+    },
+    {
+      "key": "gitlab_merge_request_list",
+      "title": "读取 GitLab 合并请求列表",
+      "connection": "gitlab-test",
+      "path": "/gitlab/projects/{asset}/merge-requests",
+      "query": {
+        "page": "page",
+        "state": "state"
+      },
+      "output": {
+        "asset_id": "/projectId",
+        "page": "/page",
+        "merge_requests": "/mergeRequests",
+        "has_more": "/hasMore"
+      },
+      "rowOutput": {
+        "merge_requests": {
+          "iid": "/iid",
+          "title": "/title",
+          "state": "/state",
+          "updated_at": "/updatedAt"
+        }
+      },
+      "timeoutMs": 3500,
+      "fixture": {
+        "projectId": "101",
+        "page": 1,
+        "mergeRequests": [
+          {
+            "iid": "11",
+            "title": "Update approval form",
+            "state": "opened",
+            "updatedAt": "2026-12-12T08:00:00+00:00"
+          }
+        ],
+        "hasMore": false
+      }
+    }
+  ]
+}
