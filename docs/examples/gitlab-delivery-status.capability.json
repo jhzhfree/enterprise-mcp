@@ -1,0 +1,117 @@
+{
+  "kind": "TOOL",
+  "key": "get_gitlab_test_pipeline",
+  "title": "读取测试流水线、部署和制品",
+  "operation": "gitlab_delivery_status",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "pipeline_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      }
+    },
+    "required": [
+      "asset_id",
+      "pipeline_id"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "pipeline_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "branch": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 48
+      },
+      "commit": {
+        "type": "string",
+        "minLength": 40,
+        "maxLength": 40
+      },
+      "state": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 28
+      },
+      "unit_state": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 28
+      },
+      "deploy_state": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 28
+      },
+      "environment": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 0,
+        "maxLength": 60
+      },
+      "artifacts": {
+        "type": "array",
+        "maxItems": 10,
+        "items": {
+          "type": "object",
+          "properties": {
+            "job_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 18
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "required": [
+            "job_id",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "asset_id",
+      "pipeline_id",
+      "branch",
+      "commit",
+      "state",
+      "unit_state",
+      "deploy_state",
+      "environment",
+      "reason",
+      "artifacts"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "101",
+    "pipeline_id": "77"
+  }
+}

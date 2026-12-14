@@ -1,0 +1,76 @@
+{
+  "kind": "TOOL",
+  "key": "start_gitlab_test_pipeline",
+  "title": "运行已登记的测试流水线",
+  "operation": "gitlab_delivery_pipeline",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "request_key": {
+        "type": "string",
+        "minLength": 36,
+        "maxLength": 36
+      },
+      "branch": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 48
+      },
+      "commit": {
+        "type": "string",
+        "minLength": 40,
+        "maxLength": 40
+      }
+    },
+    "required": [
+      "asset_id",
+      "request_key",
+      "branch",
+      "commit"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "pipeline_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "branch": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 48
+      },
+      "commit": {
+        "type": "string",
+        "minLength": 40,
+        "maxLength": 40
+      }
+    },
+    "required": [
+      "asset_id",
+      "pipeline_id",
+      "branch",
+      "commit"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "101",
+    "request_key": "dddddddd-dddd-4ddd-addd-dddddddddddd",
+    "branch": "qwenpaw-test/dddddddddddd4dddaddddddddddddddd",
+    "commit": "cccccccccccccccccccccccccccccccccccccccc"
+  }
+}

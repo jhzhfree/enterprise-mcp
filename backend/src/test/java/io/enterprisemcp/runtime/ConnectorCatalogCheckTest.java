@@ -160,6 +160,31 @@ class ConnectorCatalogCheckTest {
     }
 
     @Test
+    void validatesGitLabTestDeliveryContractsAndFixtures() throws Exception {
+        var examples = Path.of("..", "docs", "examples");
+        var catalog = examples.resolve("gitlab-delivery.connectors.json");
+        var env = new MockEnvironment().withProperty("EMP_UPSTREAM_GITLAB_DELIVERY_ASSERTION", KEY)
+                .withProperty("EMP_UPSTREAM_GITLAB_DELIVERY_TOKEN", CREDENTIAL);
+        assertThat(run(0, env, "--catalog=" + catalog, "--writes=true").path("issues")).isEmpty();
+        var json = new JsonSupport(mapper);
+        var runtime = new OperationCatalog(mapper, json, new DemoInventory(mapper, false),
+                env, catalog.toString(), true);
+        var executor = new RestExecutor(mapper, json);
+        for (String action : new String[]{"source", "commit", "pipeline", "status"}) {
+            var capability = mapper.readTree(examples.resolve("gitlab-delivery-" + action + ".capability.json").toFile());
+            var operation = runtime.find("acme", capability.path("operation").asText());
+            var input = capability.path("inputSchema");
+            var output = capability.path("outputSchema");
+            Contracts.check(input, "Test delivery input");
+            Contracts.checkOutput(output, "Test delivery output");
+            assertThat(Contracts.conforms(input, capability.path("sampleArguments"))).isTrue();
+            assertThat(executor.project(operation, operation.definition().fixture(), output, "101").path("asset_id").asText())
+                    .isEqualTo("101");
+            assertThat(operation.definition().writes()).isEqualTo(action.equals("commit") || action.equals("pipeline"));
+        }
+    }
+
+    @Test
     void rejectsDuplicateJsonPropertiesAndInvalidOptionsSafely() throws Exception {
         Path file = temporary.resolve("duplicate.json");
         Files.writeString(file, "[{\"key\":\"read_one\",\"key\":\"read_two\"}]");

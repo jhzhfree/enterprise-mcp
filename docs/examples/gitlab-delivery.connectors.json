@@ -1,0 +1,157 @@
+{
+  "systems": [
+    {
+      "key": "gitlab-delivery",
+      "tenant": "acme",
+      "name": "GitLab 测试交付"
+    }
+  ],
+  "connections": [
+    {
+      "key": "gitlab-delivery-test",
+      "tenant": "acme",
+      "system": "gitlab-delivery",
+      "environment": "TEST",
+      "origin": "https://gitlab-delivery.example.internal:9443",
+      "pinnedIpv4": "10.42.0.34",
+      "allowPrivate": true,
+      "assertionKeyEnv": "EMP_UPSTREAM_GITLAB_DELIVERY_ASSERTION",
+      "credentialEnv": "EMP_UPSTREAM_GITLAB_DELIVERY_TOKEN"
+    }
+  ],
+  "operations": [
+    {
+      "key": "gitlab_delivery_source",
+      "title": "读取测试交付源码窗口",
+      "connection": "gitlab-delivery-test",
+      "path": "/delivery/{asset}/source",
+      "query": {
+        "path": "path",
+        "first": "first"
+      },
+      "output": {
+        "asset_id": "/project_id",
+        "path": "/path",
+        "base_sha": "/base_sha",
+        "file_sha": "/file_sha",
+        "lines": "/lines"
+      },
+      "timeoutMs": 5000,
+      "fixture": {
+        "project_id": "101",
+        "path": "src/pricing.py",
+        "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "file_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "lines": [
+          {
+            "number": 1,
+            "text": "DEFAULT_RATE = 1"
+          }
+        ]
+      },
+      "rowOutput": {
+        "lines": {
+          "number": "/number",
+          "text": "/text"
+        }
+      }
+    },
+    {
+      "key": "gitlab_delivery_commit",
+      "title": "提交获批变更到测试分支",
+      "connection": "gitlab-delivery-test",
+      "path": "/delivery/{asset}/commit",
+      "query": {},
+      "output": {
+        "asset_id": "/project_id",
+        "branch": "/branch",
+        "commit": "/commit"
+      },
+      "timeoutMs": 5000,
+      "fixture": {
+        "project_id": "101",
+        "branch": "qwenpaw-test/dddddddddddd4dddaddddddddddddddd",
+        "commit": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "mode": "APPROVED_WRITE",
+      "body": {
+        "path": "path",
+        "base_sha": "base_sha",
+        "file_sha": "file_sha",
+        "line": "line",
+        "replacement": "replacement",
+        "line_count": "line_count"
+      }
+    },
+    {
+      "key": "gitlab_delivery_pipeline",
+      "title": "运行已登记的测试流水线",
+      "connection": "gitlab-delivery-test",
+      "path": "/delivery/{asset}/pipeline",
+      "query": {},
+      "output": {
+        "asset_id": "/project_id",
+        "pipeline_id": "/pipeline_id",
+        "branch": "/branch",
+        "commit": "/commit"
+      },
+      "timeoutMs": 5000,
+      "fixture": {
+        "project_id": "101",
+        "pipeline_id": "77",
+        "branch": "qwenpaw-test/dddddddddddd4dddaddddddddddddddd",
+        "commit": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "mode": "APPROVED_WRITE",
+      "body": {
+        "branch": "branch",
+        "commit": "commit"
+      }
+    },
+    {
+      "key": "gitlab_delivery_status",
+      "title": "读取测试流水线、部署和制品",
+      "connection": "gitlab-delivery-test",
+      "path": "/delivery/{asset}/pipeline",
+      "query": {
+        "pipeline_id": "pipeline_id"
+      },
+      "output": {
+        "asset_id": "/project_id",
+        "pipeline_id": "/pipeline_id",
+        "branch": "/branch",
+        "commit": "/commit",
+        "state": "/state",
+        "unit_state": "/unit_state",
+        "deploy_state": "/deploy_state",
+        "environment": "/environment",
+        "reason": "/reason",
+        "artifacts": "/artifacts"
+      },
+      "timeoutMs": 5000,
+      "fixture": {
+        "project_id": "101",
+        "pipeline_id": "77",
+        "branch": "qwenpaw-test/dddddddddddd4dddaddddddddddddddd",
+        "commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "state": "success",
+        "unit_state": "success",
+        "deploy_state": "success",
+        "environment": "test",
+        "reason": "",
+        "artifacts": [
+          {
+            "job_id": "81",
+            "name": "unit-report.zip"
+          }
+        ]
+      },
+      "rowOutput": {
+        "artifacts": {
+          "job_id": "/job_id",
+          "name": "/name"
+        }
+      }
+    }
+  ]
+}

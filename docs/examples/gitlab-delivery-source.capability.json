@@ -1,0 +1,94 @@
+{
+  "kind": "TOOL",
+  "key": "read_gitlab_delivery_source",
+  "title": "读取测试交付源码窗口",
+  "operation": "gitlab_delivery_source",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 180
+      },
+      "first": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 999999
+      }
+    },
+    "required": [
+      "asset_id",
+      "path",
+      "first"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 180
+      },
+      "base_sha": {
+        "type": "string",
+        "minLength": 40,
+        "maxLength": 40
+      },
+      "file_sha": {
+        "type": "string",
+        "minLength": 40,
+        "maxLength": 40
+      },
+      "lines": {
+        "type": "array",
+        "maxItems": 10,
+        "items": {
+          "type": "object",
+          "properties": {
+            "number": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999
+            },
+            "text": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "number",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "asset_id",
+      "path",
+      "base_sha",
+      "file_sha",
+      "lines"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "101",
+    "path": "src/pricing.py",
+    "first": 1
+  }
+}

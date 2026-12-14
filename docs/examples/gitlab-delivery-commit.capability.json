@@ -1,0 +1,98 @@
+{
+  "kind": "TOOL",
+  "key": "commit_gitlab_test_change",
+  "title": "提交获批变更到测试分支",
+  "operation": "gitlab_delivery_commit",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "request_key": {
+        "type": "string",
+        "minLength": 36,
+        "maxLength": 36
+      },
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 180
+      },
+      "base_sha": {
+        "type": "string",
+        "minLength": 40,
+        "maxLength": 40
+      },
+      "file_sha": {
+        "type": "string",
+        "minLength": 40,
+        "maxLength": 40
+      },
+      "line": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 999999
+      },
+      "replacement": {
+        "type": "string",
+        "minLength": 0,
+        "maxLength": 256
+      },
+      "line_count": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10
+      }
+    },
+    "required": [
+      "asset_id",
+      "request_key",
+      "path",
+      "base_sha",
+      "file_sha",
+      "line",
+      "line_count",
+      "replacement"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "asset_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 18
+      },
+      "branch": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 48
+      },
+      "commit": {
+        "type": "string",
+        "minLength": 40,
+        "maxLength": 40
+      }
+    },
+    "required": [
+      "asset_id",
+      "branch",
+      "commit"
+    ],
+    "additionalProperties": false
+  },
+  "sampleArguments": {
+    "asset_id": "101",
+    "request_key": "dddddddd-dddd-4ddd-addd-dddddddddddd",
+    "path": "src/pricing.py",
+    "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "file_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "line": 1,
+    "replacement": "DEFAULT_RATE = 2",
+    "line_count": 1
+  }
+}
