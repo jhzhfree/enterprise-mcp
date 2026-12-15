@@ -4,6 +4,8 @@
 
 **V1.3.0** 提供可下载的接入配置、Node.js / TypeScript 客户端、授权预检、发布影响分析和跨服务审批工作台。Agent 可通过 Legacy 2025-11-25 或 Modern 2026-07-28 接入，使用部署启用的 API Key 或 OAuth / DPoP。[正式版本](https://github.com/jhzhfree/enterprise-mcp/releases/tag/v1.3.0) · [生产部署](docs/production.md)
 
+1.3.1 交付候选包增加 GitLab 项目查询和测试交付适配器，保留现有协议、配置和审批流程。 [1.3.1 发布说明](docs/releases/v1.3.1.md)
+
 ## 从零启动
 
 需要 **JDK 21、Maven 3.9、Node.js 22.12+、Python 3.10+、Docker Compose v2**。
