@@ -41,6 +41,8 @@ QwenPaw 任务群使用员工工作负载身份调用 GitLab 的现代 MCP 服�
      --tls-key /etc/employee-mcp/tls/key.pem
    ```
 
+   部署归档附带 GitLab 适配器及其依赖脚本。安装同版 Python 适配器 wheel 后，可用 `emp-mcp-gitlab-delivery-adapter` 执行同一启动命令，参数相同。
+
 3. 在 GitLab MCP 服务中发布项目概要和四项测试交付能力，使用已有测试连接和现代协议地址。按员工、工具和数字项目 ID 发放授权。使用 `EMP_ENABLE_WRITES=true` 及既有写入加密设置。审核人在 **跨服务审批 → 待审核** 核对群里同步的审批编号和原载荷。 [源码读取](examples/gitlab-delivery-source.capability.json) · [代码提交](examples/gitlab-delivery-commit.capability.json) · [触发流水线](examples/gitlab-delivery-pipeline.capability.json) · [查询流水线](examples/gitlab-delivery-status.capability.json)
 4. 根据群里的流水线、GitLab 作业及部署回执核对交付。流水线只有在单测、部署均成功，且 GitLab 存在同一 SHA、部署作业和测试环境的成功记录时才通过。Hub 显示制品名和 GitLab 作业下载地址。处理 `UNKNOWN` 时从网关待对账队列按原审批编号核实。提交可以用审批 UUID 对应的测试分支定位，流水线可以用该分支和批准 SHA 定位。 [审批查询与对账](integration.md#查询审批写入和对账状态)
 
