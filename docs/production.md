@@ -11,13 +11,13 @@ tar -xzf enterprise-mcp-deployment-1.3.1.tar.gz
 cp deploy/publisher.env.example publisher.env
 ```
 
-`BUILD-METADATA` 记录构建版本、Git 提交、镜像标识与客户端安装包名。SHA-256 清单覆盖源码 ZIP 和 Node.js 客户端。前端 SBOM 保留所有锁定的构建与运行依赖，包括平台可选包。生产部署使用 MySQL 8.4、受信任的证书和目标私有网络。镜像以 UID/GID `10001:10001` 运行。部署时给该用户对配置与密钥文件的最小读权限，目录以只读方式挂载。
+`BUILD-METADATA` 记录构建版本、Git 提交、镜像标识与客户端安装包名。SHA-256 清单覆盖源码 ZIP 和 Node.js 客户端。前端 SBOM 保留所有锁定的构建与运行依赖，包括平台可选包。生产部署使用受信任的证书和目标私有网络。镜像以 UID/GID `10001:10001` 运行。部署时给该用户对配置与密钥文件的最小读权限，目录以只读方式挂载。
 
 ## 配置并启动
 
-1. 在 `publisher.env` 填入实际公开 HTTPS Origin、MySQL 主库 URL、容器网络和挂载目录。MySQL 使用 `sslMode=VERIFY_IDENTITY`，JDBC 连接时区为 UTC。用可信 CA 配置 JVM 信任。数据库账户及密钥通过环境注入或 `/run/secrets` 文件提供。
+1. 在 `publisher.env` 填入实际公开 HTTPS Origin、容器网络和挂载目录。默认使用 SQLite，数据库文件为 `/var/lib/enterprise-mcp/enterprise-mcp.db`，由 Compose 的 `publisher-data` 卷持久化。使用 MySQL 时设置 `EMP_DB_URL` 和 `EMP_DB_USER`。现有 MySQL 部署升级时，继续使用原 JDBC URL 和凭证。生产 MySQL 使用 `sslMode=VERIFY_IDENTITY` 和 UTC 连接时区，并由 JVM 信任签发数据库证书的 CA。
 2. 将 PEM 证书和私钥放在配置目录的 `tls.crt` 与 `tls.key`。证书匹配 `EMP_PUBLIC_ORIGIN` 的主机名。组织 CA 可用 `EMP_JAVA_OPTIONS` 指向挂载的公共 CA 信任库。
-3. 在秘密目录创建 `EMP_DB_PASSWORD` 与 `EMP_KEY_PEPPER` 文件。Pepper 为 base64url 编码的 32 字节随机值，各运行实例使用相同值。启用写入时同时提供独立的 `EMP_WRITE_DATA_KEY`，并纳入备份与灾备恢复。
+3. 在秘密目录创建 `EMP_KEY_PEPPER` 文件。Pepper 为 base64url 编码的 32 字节随机值，各运行实例使用相同值。使用 MySQL 时同时提供 `EMP_DB_PASSWORD`。启用写入时提供独立的 `EMP_WRITE_DATA_KEY`，并纳入备份与灾备恢复。
 4. 创建租户并预置管理身份。连接器和 OAuth 配置采用挂载后容器内路径。空值表示相应功能未启用。API Key 通道通过 `EMP_ADMIN_API_KEYS_ENABLED`、`EMP_MCP_API_KEYS_ENABLED` 显式开启。生产默认使用企业身份，启用 API Key 时应限定网络和凭证签发权限。
 5. 启动后检查主 HTTPS 端口的 `/livez`、`/readyz`，再使用管理身份验证 `/api/admin/v1/session`，使用获授权的 Agent 验证目标 MCP 服务。管理端口默认仅在容器 loopback 监听，提供 `/actuator/prometheus`。如接入集群采集器，通过私有网络绑定和访问控制开放采集。
 
@@ -25,7 +25,7 @@ cp deploy/publisher.env.example publisher.env
 docker compose --env-file publisher.env -f deploy/compose.yaml up -d
 ```
 
-生产预检拒绝关闭 TLS、未开启证书主机名验证的 JDBC 连接、在 JDBC URL 中携带凭证、重叠的管理端口和已启用的演示模块。对外发布者负责入口 ACL、域名、并发限额以及企业证书的签发和轮换。
+生产预检要求应用启用 HTTPS，管理端口独立，演示模块关闭。MySQL 启用证书主机名验证并独立配置凭证，SQLite 使用持久化文件。对外发布者负责入口 ACL、域名、并发限额以及企业证书的签发和轮换。SQLite 使用单实例与本地可写卷，容器用户需要对文件所在目录有写权限以维护 WAL。多实例部署共用 MySQL 主库。
 
 ### 上线前检查连接器目录
 
@@ -102,7 +102,7 @@ ERP 接入使用 HTTPS 授权码、S256 PKCE、`client_secret_post` 换证、`re
 
 审核员和审计员可打开控制台的 **ERP 撤权**，按连接、员工主体和状态查询本租户的记录。详情展示 ERP 账号、授权版本、最近处理结果及重试时间，并可跳转至对应的审计事件。审核员在 ERP 侧确认原授权撤销后，可为需要核对的记录登记工单号或回执号。控制台将这类结果标为 **已登记人工核对**。系统另记 `EMPLOYEE_OAUTH_ERP_RECONCILE` 审计，保留登记人、时间和请求编号。人工核对只登记外部证据，员工的本地授权维持撤销状态。网关升级时应用 V14 迁移，历史任务继续可查，升级前的最近尝试信息显示为未记录。[管理 API](openapi.yaml)
 
-网关重启后会从 MySQL 继续处理待撤权任务。任务加密保留刷新令牌，以原授权的配置绑定为准，确认或到达重试时限后清除密文。确认前应保留原配置和数据密钥。ERP 撤权接口需支持重复请求，包括已撤回的令牌。ERP 拒绝刷新、有效期限届满或账号校验不符时，员工需要重新授权。对于目前使用预配令牌的连接，可为员工授权安排独立连接并将工具重新发布到对应的服务，旧申请保留原执行和对账范围。
+网关重启后会从数据库继续处理待撤权任务。任务加密保留刷新令牌，以原授权的配置绑定为准，确认或到达重试时限后清除密文。确认前应保留原配置和数据密钥。ERP 撤权接口需支持重复请求，包括已撤回的令牌。ERP 拒绝刷新、有效期限届满或账号校验不符时，员工需要重新授权。对于目前使用预配令牌的连接，可为员工授权安排独立连接并将工具重新发布到对应的服务，旧申请保留原执行和对账范围。
 
 ### 实时复核员工工作负载
 
@@ -165,11 +165,11 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 
 `EMP_WRITE_APPROVAL_TTL_SECONDS` 控制本网关中新建写入申请的审批有效期，默认 `900` 秒，允许 `60` 到 `86400` 秒。所有网关实例应使用同一值并重启生效。截止时间随申请写入台账，已有申请继续使用保存的时间，重复提交同一请求键也继续使用原截止时间。有效期适用于新申请的待审核和已批准阶段。执行中和对账阶段沿用各自的处理规则。
 
-平台发送 `Idempotency-Key` 并在签名断言中增加 `operationId`。业务接收方核对两者一致，对同一键加唯一约束并校验请求语义。审批与实际调用之间可能经历 MySQL 成功提交、业务已执行但响应丢失等情况。已经认领的请求由审核人与下游对账，发布回滚只切换快照。
+平台发送 `Idempotency-Key` 并在签名断言中增加 `operationId`。业务接收方核对两者一致，对同一键加唯一约束并校验请求语义。数据库提交后，业务系统仍可能因响应丢失而无法确认调用结果。已经认领的请求由审核人与下游对账，发布回滚只切换快照。
 
 ## 升级、备份与故障
 
-- 上线前在副本数据库验证 Flyway。应用运行期间始终连接主库进行权限和状态判断。按滚动计划升级全部应用实例，先构建备份并留出回退窗口。允许关闭自动 Flyway 后由部署流程预先迁移。
+- 上线前在副本数据库验证 Flyway。SQLite 从 V20 创建新库，MySQL 沿用已有的 V1 至 V20 迁移历史。升级前完成备份并留出回退窗口。多实例 MySQL 部署按滚动计划升级，应用运行期间始终连接主库进行权限和状态判断。允许关闭自动 Flyway 后由部署流程预先迁移。
 - V1.2.0 的 Flyway V5 为审计表构建请求 ID 和时间索引。升级演练应按实际审计数据量记录索引构建时间和磁盘占用。
 - V1.3.0 的 Flyway V6 为跨服务审批队列创建租户、状态和序号索引。升级前可以用 `EMP_UPGRADE_REF=v1.2.0 ./scripts/verify-release` 演练上一正式版的升级和恢复。
 - Flyway V7 可为测试报告记录来源版本。它保留原有的草稿报告和发布证据。可用 `EMP_UPGRADE_REF=v1.3.0 ./scripts/verify-release` 演练从 V6 迁移、备份恢复及连接器变更后的复验。
@@ -177,6 +177,7 @@ DPoP 由调用方生成 ES256 proof。当启用 `requireDpop` 时，该发行方
 - Flyway V9 新增员工委托目录和审批账号记录。所有网关实例升级完成后再发布员工委托工具，并按测试账套验证个人凭据和撤权。
 - Flyway V10 为员工委托保存工作负载目录版本。先升级所有参与通讯录同步的 Octop 实例并完成一次同步，验证状态端点后再为相应的网关签发方启用实时复核。
 - Flyway V11 新增加密员工 OAuth 凭据和一次性授权挑战。所有网关实例升级完成后再启用 `EMP_EMPLOYEE_OAUTH_FILE`，并限制对 `EMP_WRITE_DATA_KEY` 的读权限及备份范围。
+- 对 SQLite 使用 `sqlite3` 的 `.backup` 或 Online Backup API 获取在线备份。离线备份先停止应用，再备份整个数据卷。恢复时先核对文件完整性、权限、活动版本和审计记录。
 - 对 MySQL 使用一致性备份，例如由 DBA 使用受控连接执行带 `--single-transaction --no-tablespaces --set-gtid-purged=OFF` 的逻辑导出，附带恢复策略和备份校验。恢复到专用数据库后核对权限、活动版本、审核及审计记录。
 - 灾备恢复先保持写入开关关闭。保留与数据对应的 workflow 加密密钥、Key pepper、连接器配置及可信根。结合外部系统记录复核审批、已经认领的请求及备份时点后的业务副作用，再按运营流程恢复写入。
 - 业务 HTTP 与指标端区分。监控请求成功数、数据源连接池、readiness、`emp_mcp_actions_seconds` 与下游失败码。指标标签只使用系统动作和结果码。审计与写入台账需按组织政策备份、限制访问与归档。

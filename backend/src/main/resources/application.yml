@@ -14,9 +14,9 @@ spring:
   application:
     name: enterprise-mcp
   datasource:
-    url: ${EMP_DB_URL}
-    username: ${EMP_DB_USER}
-    password: ${EMP_DB_PASSWORD}
+    url: ${EMP_DB_URL:jdbc:sqlite:enterprise-mcp.db}
+    username: ${EMP_DB_USER:}
+    password: ${EMP_DB_PASSWORD:}
     hikari:
       maximum-pool-size: 16
       connection-timeout: 2000
@@ -28,6 +28,7 @@ spring:
       fail-on-unknown-properties: true
   flyway:
     clean-disabled: true
+    locations: classpath:db/migration/{vendor}
 management:
   endpoints:
     web:

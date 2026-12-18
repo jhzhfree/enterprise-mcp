@@ -3,8 +3,8 @@ package io.enterprisemcp.runtime;
 import com.fasterxml.jackson.databind.node.TextNode;
 import io.enterprisemcp.domain.Models.RequestContext;
 import io.enterprisemcp.domain.Problem;
+import io.enterprisemcp.store.DatabaseDialect;
 import io.enterprisemcp.store.PublisherStore;
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,6 +30,7 @@ class EmployeeOAuthRevocations {
     private final WritePayloads encrypted;
     private final PublisherStore store;
     private final TransactionTemplate transactions;
+    private final DatabaseDialect database;
 
     private record Job(String grant, String tenant, String connection, String subject, String requestedBy, String requestId,
                        String provider, byte[] token, int attempts, Instant deadline) {}
@@ -37,13 +38,14 @@ class EmployeeOAuthRevocations {
     private enum RevocationResult { CONFIRMED, PROVIDER_MISSING, PROVIDER_CHANGED, ERP_UNAVAILABLE, CREDENTIAL_UNAVAILABLE }
 
     EmployeeOAuthRevocations(JdbcTemplate jdbc, Clock clock, EmployeeOAuth oauth, WritePayloads encrypted,
-                             PublisherStore store, PlatformTransactionManager transactionManager) {
+                             PublisherStore store, PlatformTransactionManager transactionManager, DatabaseDialect database) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.oauth = oauth;
         this.encrypted = encrypted;
         this.store = store;
         this.transactions = new TransactionTemplate(transactionManager);
+        this.database = database;
     }
 
     void enqueue(RequestContext request, String connection, String subject, EmployeeAccounts.Grant grant,
@@ -66,7 +68,7 @@ class EmployeeOAuthRevocations {
                  next_attempt_at,deadline_at,last_result)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, grant.id(), tenant, connection, subject, grant.account(), request.actor().subject(),
-                request.requestId(), provider, refresh, state, Timestamp.from(now), Timestamp.from(now.plus(RETRY_WINDOW)),
+                request.requestId(), provider, refresh, state, database.timestamp(now), database.timestamp(now.plus(RETRY_WINDOW)),
                 refresh == null ? RevocationResult.CREDENTIAL_UNAVAILABLE.name() : null);
         store.audit(request, null, null, AUDIT_ACTION, connection + "/" + subject, state, 0);
         if (refresh == null) {
@@ -90,7 +92,7 @@ class EmployeeOAuthRevocations {
 
     @Scheduled(fixedDelayString = "${EMP_EMPLOYEE_OAUTH_REVOCATION_POLL_MS:5000}")
     void processDue() {
-        Timestamp now = Timestamp.from(clock.instant());
+        Object now = database.timestamp(clock.instant());
         var due = jdbc.queryForList("""
                 SELECT id FROM emp_employee_oauth_revocation
                 WHERE state='PENDING' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)
@@ -104,11 +106,11 @@ class EmployeeOAuthRevocations {
     private void process(long id) {
         String lease = UUID.randomUUID().toString();
         Instant start = clock.instant();
-        Timestamp now = Timestamp.from(start);
+        Object now = database.timestamp(start);
         int claimed = jdbc.update("""
                 UPDATE emp_employee_oauth_revocation SET lease_token=?,lease_until=?,attempts=attempts+1
                 WHERE id=? AND state='PENDING' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)
-                """, lease, Timestamp.from(start.plusSeconds(30)), id, now, now);
+                """, lease, database.timestamp(start.plusSeconds(30)), id, now, now);
         if (claimed == 0) {
             return;
         }
@@ -118,7 +120,7 @@ class EmployeeOAuthRevocations {
                 """, (row, number) -> new Job(row.getString("grant_id"), row.getString("tenant"),
                 row.getString("connection_key"), row.getString("subject"), row.getString("requested_by"), row.getString("request_id"),
                 row.getString("provider_hash"), row.getBytes("refresh_token"),
-                row.getInt("attempts"), row.getTimestamp("deadline_at").toInstant()), id, lease);
+                row.getInt("attempts"), database.instant(row, "deadline_at")), id, lease);
         if (jobs.isEmpty()) {
             return;
         }
@@ -135,7 +137,7 @@ class EmployeeOAuthRevocations {
                     last_attempt_at=COALESCE(?,last_attempt_at),last_result=COALESCE(?,last_result)
                     WHERE id=? AND lease_token=?
                     """, state, state.equals("PENDING") ? job.token() : null,
-                    Timestamp.from(retry.isBefore(job.deadline()) ? retry : job.deadline()),
+                    database.timestamp(retry.isBefore(job.deadline()) ? retry : job.deadline()),
                     result == null ? null : now, result == null ? null : result.name(), id, lease);
             if (changed == 1 && !state.equals("PENDING")) {
                 store.audit(job.tenant(), job.requestedBy(), job.requestId(), null, null, AUDIT_ACTION,

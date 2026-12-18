@@ -18,21 +18,23 @@
 
 ## 本地验证
 
-`scripts/dev` 只向 loopback 发布数据库和应用。它生成独立的数据库密码、API Key pepper 与两个模拟租户的管理 Key，保存在当前工作区的 `.local/`。Docker Compose 使用命名卷保存 MySQL 数据。关闭前台 Java 进程后可用同一脚本重新启动；要暂停数据库时执行以下命令。
+`scripts/dev` 在 loopback 启动应用，并在 `.local/` 保存 SQLite 数据库、API Key pepper 和两个模拟租户的管理 Key。停止并重新运行脚本时复用同一个数据库文件。
+
+在装有 Docker Compose 的开发环境中，运行 `EMP_DATABASE=mysql ./scripts/dev` 启动本地 MySQL 8.4。数据库只向 loopback 开放，沿用原来的 `enterprise-mcp-dev` Compose 项目和数据卷。可用以下命令暂停本地 MySQL。
 
 ```bash
 export COMPOSE_PROJECT_NAME=enterprise-mcp-dev
 docker compose --env-file .local/database.env stop database
 ```
 
-保留 `.local/database.env` 与 MySQL 卷配对使用。更换 pepper 会使现有凭证失效。真实管理 key 应由受控设施提供，测试管理身份和凭证仅限模拟数据。
+保留 `.local/database.env` 中的 pepper，并与数据库文件或 MySQL 数据卷一同备份。更换 pepper 会使现有凭证失效。真实管理 key 应由受控设施提供，测试管理身份和凭证仅限模拟数据。
 
 ## 应用输入
 
 | 环境变量 | 含义 |
 |---|---|
-| `EMP_DB_URL` | 指向 MySQL 主库的 JDBC URL；在部署中设置 `sslMode=VERIFY_IDENTITY` 并配置连接时区为 UTC |
-| `EMP_DB_USER`、`EMP_DB_PASSWORD` | 本应用数据库凭证；通过部署环境注入 |
+| `EMP_DB_URL` | 直接运行 JAR 时默认 `jdbc:sqlite:enterprise-mcp.db`，文件位于进程工作目录。可指定 `jdbc:sqlite:/path/to/enterprise-mcp.db`，或指定 `jdbc:mysql://…`。生产 MySQL 使用 `sslMode=VERIFY_IDENTITY` 和 UTC 连接时区 |
+| `EMP_DB_USER`、`EMP_DB_PASSWORD` | MySQL 连接凭证，通过部署环境注入。SQLite 通过数据库目录权限控制访问 |
 | `EMP_KEY_PEPPER` | base64url 编码的 32 字节随机值，供凭证摘要和列表 cursor 签名使用 |
 | `EMP_BOOTSTRAP_FILE` | 可选 JSON 文件。格式为 `[{slug,name,operators:[{slug,name,role,secret,expiresAt}]}]`。只初始化租户与管理身份；同 ID 重启不覆盖存量策略或撤销时间 |
 | `EMP_CONNECTORS_FILE` | 可选 JSON 文件。仅由可信部署者维护，格式如下 |
@@ -92,4 +94,4 @@ API 使用 `GET /api/admin/v1/write-queue`，必填 `queue=REVIEW` 或 `queue=RE
 
 验证版在启动时执行 Flyway 迁移，业务授权查询依赖主库。迁移回滚和线上版本回滚是两个操作。前者需在升级前验证兼容性、备份和恢复，后者仅切换已有服务快照。部署多个实例时应使用同一配置目录及 pepper、主库和一致的可信时间源。操作目录中变更同一 key 可能导致旧实例仍持有原目录；涉及出站目标变更时先停用受影响服务，再统一部署和重审候选。
 
-审计默认保留在 MySQL，生产前需配置备份、留存、划分读权限与容量告警。凭证泄露时立即撤销 Agent Key，再签发新 key。可使用 `REVIEWER` 应急停用服务，恢复前核对活动版本、目录和租户授权。
+审计保留在应用数据库，生产前需配置备份、留存、划分读权限与容量告警。凭证泄露时立即撤销 Agent Key，再签发新 key。可使用 `REVIEWER` 应急停用服务，恢复前核对活动版本、目录和租户授权。

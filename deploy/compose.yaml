@@ -8,11 +8,12 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=128m
+      - /run/emp-sqlite:rw,exec,nosuid,nodev,uid=10001,gid=10001,mode=0700,size=16m
     stop_grace_period: 30s
     environment:
       EMP_PUBLIC_ORIGIN: ${EMP_PUBLIC_ORIGIN:?set the external HTTPS origin}
-      EMP_DB_URL: ${EMP_DB_URL:?set the MySQL JDBC URL with VERIFY_IDENTITY}
-      EMP_DB_USER: ${EMP_DB_USER:?set the application database user}
+      EMP_DB_URL: ${EMP_DB_URL:-jdbc:sqlite:/var/lib/enterprise-mcp/enterprise-mcp.db}
+      EMP_DB_USER: ${EMP_DB_USER:-}
       EMP_TLS_CERT_FILE: /run/emp/tls.crt
       EMP_TLS_KEY_FILE: /run/emp/tls.key
       EMP_BOOTSTRAP_FILE: ${EMP_BOOTSTRAP_FILE:-}
@@ -25,10 +26,11 @@ services:
       EMP_ENABLE_WRITES: ${EMP_ENABLE_WRITES:-false}
       EMP_WRITE_APPROVAL_TTL_SECONDS: ${EMP_WRITE_APPROVAL_TTL_SECONDS:-900}
       EMP_MANAGEMENT_BIND: ${EMP_MANAGEMENT_BIND:-127.0.0.1}
-      JAVA_TOOL_OPTIONS: ${EMP_JAVA_OPTIONS:--XX:MaxRAMPercentage=70.0}
+      JAVA_TOOL_OPTIONS: -Dorg.sqlite.tmpdir=/run/emp-sqlite ${EMP_JAVA_OPTIONS:--XX:MaxRAMPercentage=70.0}
     volumes:
       - "${EMP_CONFIG_DIR:?set the mounted configuration directory}:/run/emp:ro"
       - "${EMP_SECRETS_DIR:?set the mounted secret directory}:/run/secrets:ro"
+      - publisher-data:/var/lib/enterprise-mcp
     ports:
       - "${EMP_LISTEN_ADDRESS:-127.0.0.1}:${EMP_TLS_PORT:-8443}:8443"
     networks:
@@ -36,4 +38,6 @@ services:
 networks:
   enterprise:
     external: true
-    name: ${EMP_NETWORK:?set the private network used to reach MySQL}
+    name: ${EMP_NETWORK:?set the private network for the publisher}
+volumes:
+  publisher-data:

@@ -1,5 +1,6 @@
 package io.enterprisemcp.config;
 
+import io.enterprisemcp.store.DatabaseDialect;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -40,11 +41,15 @@ class ProductionPolicy {
     }
 
     static void validateDatabaseUrl(String databaseUrl) {
+        if (DatabaseDialect.isSqliteUrl(databaseUrl)) {
+            DatabaseDialect.requireSqliteFile(databaseUrl);
+            return;
+        }
         Map<String, String> fields = new HashMap<>();
         try {
             URI uri = URI.create(databaseUrl.startsWith("jdbc:mysql://") ? databaseUrl.substring(5) : "");
             require(uri.getHost() != null && uri.getRawUserInfo() == null && uri.getRawFragment() == null
-                    && uri.getRawQuery() != null, "Configure the production database as a verified MySQL TLS connection");
+                    && uri.getRawQuery() != null, "Configure a SQLite file or a verified MySQL TLS connection");
             for (String field : uri.getRawQuery().split("&")) {
                 String[] pair = field.split("=", 2);
                 require(pair.length == 2, "Invalid production database option");

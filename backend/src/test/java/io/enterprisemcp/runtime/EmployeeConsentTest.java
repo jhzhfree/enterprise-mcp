@@ -17,6 +17,7 @@ import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.security.Credentials;
 import io.enterprisemcp.security.ExternalIdentities;
 import io.enterprisemcp.security.OAuthAuthorities;
+import io.enterprisemcp.store.DatabaseDialect;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,6 +46,7 @@ class EmployeeConsentTest {
     @Autowired ExternalIdentities identities;
     @Autowired PublisherAdmin publisher;
     @Autowired JdbcTemplate jdbc;
+    @Autowired DatabaseDialect database;
     @Autowired EmployeeOAuthRevocations revocations;
     @Autowired EmployeeOAuthPolicyReconciler policy;
 
@@ -89,10 +91,10 @@ class EmployeeConsentTest {
         assertThat(new String(stored, StandardCharsets.UTF_8)).doesNotContain("initial-access", "initial-refresh");
         assertThatThrownBy(() -> complete(employee, state)).isInstanceOf(Problem.class);
 
+        Instant now = Instant.now();
         jdbc.update("""
-                UPDATE emp_employee_execution_account SET oauth_access_expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND,
-                oauth_renew_after=UTC_TIMESTAMP(6)-INTERVAL 2 SECOND WHERE subject=?
-                """, subject);
+                UPDATE emp_employee_execution_account SET oauth_access_expires_at=?,oauth_renew_after=? WHERE subject=?
+                """, database.timestamp(now.minusSeconds(1)), database.timestamp(now.minusSeconds(2)), subject);
         assertThat(status(employee).state()).isEqualTo("RENEWABLE");
         when(oauth.refresh(provider, "initial-refresh", account))
                 .thenThrow(new Problem(503, "EMPLOYEE_OAUTH_UNAVAILABLE", "Temporary ERP outage"))
@@ -107,7 +109,8 @@ class EmployeeConsentTest {
         assertThat(accounts.resolve(employee, CONNECTION, "CC-OPS", false).bearer()).isEqualTo("rotated-access");
         assertThat(accounts.get(TENANT, CONNECTION, subject).id()).isEqualTo(consentId);
 
-        jdbc.update("UPDATE emp_employee_execution_account SET oauth_refresh_expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE subject=?", subject);
+        jdbc.update("UPDATE emp_employee_execution_account SET oauth_refresh_expires_at=? WHERE subject=?",
+                database.timestamp(Instant.now().minusSeconds(1)), subject);
         assertThat(status(employee).state()).isEqualTo("EXPIRED");
         assertThatThrownBy(() -> accounts.resolve(employee, CONNECTION, "CC-OPS", false)).isInstanceOf(Problem.class);
         complete(employee, begin(employee));
@@ -145,12 +148,13 @@ class EmployeeConsentTest {
         // Recover a task left behind by a worker that stopped before recording a result.
         makeDue(grant);
         jdbc.update("""
-                UPDATE emp_employee_oauth_revocation SET lease_token=?,lease_until=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE
+                UPDATE emp_employee_oauth_revocation SET lease_token=?,lease_until=?
                 WHERE grant_id=?
-                """, UUID.randomUUID().toString(), grant);
+                """, UUID.randomUUID().toString(), database.timestamp(Instant.now().plusSeconds(60)), grant);
         revocations.processDue();
         verify(oauth, times(1)).revoke(provider, "initial-refresh");
-        jdbc.update("UPDATE emp_employee_oauth_revocation SET lease_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE grant_id=?", grant);
+        jdbc.update("UPDATE emp_employee_oauth_revocation SET lease_until=? WHERE grant_id=?",
+                database.timestamp(Instant.now().minusSeconds(1)), grant);
         revocations.processDue();
         verify(oauth, times(2)).revoke(provider, "initial-refresh");
         assertThat(status(employee).providerRevocation()).isEqualTo("CONFIRMED");
@@ -167,8 +171,8 @@ class EmployeeConsentTest {
         assertThat(status(employee).providerRevocation()).isEqualTo("PENDING");
         assertThatThrownBy(() -> begin(employee)).isInstanceOf(Problem.class);
         makeDue(replacement);
-        jdbc.update("UPDATE emp_employee_oauth_revocation SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE grant_id=?",
-                replacement);
+        jdbc.update("UPDATE emp_employee_oauth_revocation SET deadline_at=? WHERE grant_id=?",
+                database.timestamp(Instant.now().minusSeconds(1)), replacement);
         revocations.processDue();
         verify(oauth, times(2)).revoke(provider, "initial-refresh");
         assertThat(jdbc.queryForMap("SELECT state, refresh_token FROM emp_employee_oauth_revocation WHERE grant_id=?",
@@ -200,8 +204,8 @@ class EmployeeConsentTest {
         assertThat(status(employee).providerRevocation()).isEqualTo("CONFIRMED");
 
         complete(employee, begin(employee));
-        jdbc.update("UPDATE emp_employee_execution_account SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE subject=?",
-                subject);
+        jdbc.update("UPDATE emp_employee_execution_account SET expires_at=? WHERE subject=?",
+                database.timestamp(Instant.now().minusSeconds(1)), subject);
         policy.processDue();
         verify(authorities, times(3)).workloadRevocationState(TENANT, ISSUER, subject);
         assertThat(status(employee).state()).isEqualTo("BLOCKED");
@@ -212,13 +216,13 @@ class EmployeeConsentTest {
     }
 
     private void makeDue(String grant) {
-        jdbc.update("UPDATE emp_employee_oauth_revocation SET next_attempt_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE grant_id=?",
-                grant);
+        jdbc.update("UPDATE emp_employee_oauth_revocation SET next_attempt_at=? WHERE grant_id=?",
+                database.timestamp(Instant.now().minusSeconds(1)), grant);
     }
 
     private void makePolicyDue(String grant) {
-        jdbc.update("UPDATE emp_employee_execution_account SET oauth_policy_check_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=?",
-                grant);
+        jdbc.update("UPDATE emp_employee_execution_account SET oauth_policy_check_at=? WHERE id=?",
+                database.timestamp(Instant.now().minusSeconds(1)), grant);
     }
 
     private EmployeeAccounts.Consent status(RequestContext employee) {

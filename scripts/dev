@@ -4,7 +4,9 @@ cd "$(dirname "$0")/.."
 emp_config_dir="$PWD/.local"
 export COMPOSE_PROJECT_NAME=enterprise-mcp-dev
 source scripts/local-env.sh
-docker compose up -d --wait database
+if [[ "$emp_local_mysql" == true ]]; then
+    docker compose up -d --wait database
+fi
 npm --prefix frontend ci
 npm --prefix frontend run build
 mvn -B -ntp -f backend/pom.xml -Dmaven.test.skip=true clean package

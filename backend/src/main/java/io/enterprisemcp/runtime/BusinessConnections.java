@@ -5,6 +5,7 @@ import io.enterprisemcp.domain.Models.RequestContext;
 import io.enterprisemcp.domain.Models.Role;
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.runtime.OperationCatalog.ConnectionView;
+import io.enterprisemcp.store.DatabaseDialect;
 import io.enterprisemcp.store.PublisherStore;
 import java.util.HashMap;
 import java.util.List;
@@ -24,11 +25,13 @@ public class BusinessConnections {
     private final OperationCatalog catalog;
     private final PublisherStore store;
     private final JdbcTemplate jdbc;
+    private final DatabaseDialect database;
 
-    BusinessConnections(OperationCatalog catalog, PublisherStore store, JdbcTemplate jdbc) {
+    BusinessConnections(OperationCatalog catalog, PublisherStore store, JdbcTemplate jdbc, DatabaseDialect database) {
         this.catalog = catalog;
         this.store = store;
         this.jdbc = jdbc;
+        this.database = database;
     }
 
     public List<View> list(String tenant) {
@@ -71,11 +74,10 @@ public class BusinessConnections {
         if (lock) {
             jdbc.update("""
                     INSERT INTO emp_business_connection_state(tenant,connection_key) VALUES(?,?)
-                    ON DUPLICATE KEY UPDATE connection_key=connection_key
-                    """, tenant, key);
+                    """ + database.ignoreDuplicate("tenant,connection_key", "connection_key"), tenant, key);
         }
         return jdbc.query("SELECT enabled,epoch FROM emp_business_connection_state WHERE tenant=? AND connection_key=?"
-                        + (lock ? " FOR UPDATE" : ""),
+                        + (lock ? database.forUpdate() : ""),
                 (rs, row) -> new State(rs.getBoolean("enabled"), rs.getLong("epoch")), tenant, key)
                 .stream().findFirst().orElse(INITIAL);
     }

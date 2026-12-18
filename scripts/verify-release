@@ -29,6 +29,8 @@ cleanup() {
     fi
     docker rm -fv "$emp_name-publisher-1" "$emp_name-dual-publisher-1" "$emp_name-restore-publisher-1" \
         "$emp_name-db" "$emp_name-restored" "$emp_name-adapter" >/dev/null 2>&1 || true
+    docker volume rm "${emp_name}_publisher-data" "${emp_name}-dual_publisher-data" \
+        "${emp_name}-restore_publisher-data" >/dev/null 2>&1 || true
     docker network rm "$emp_name" >/dev/null 2>&1 || true
     docker image rm "$emp_image" >/dev/null 2>&1 || true
     rm -rf -- "$emp_run"

@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.enterprisemcp.config.Bootstrap.TenantSeed;
 import io.enterprisemcp.runtime.DemoInventory;
 import io.enterprisemcp.security.ExternalIdentities;
+import io.enterprisemcp.store.DatabaseDialect;
 import io.modelcontextprotocol.modern.client.transport.HttpClientMcpTransport;
 import io.modelcontextprotocol.modern.client.transport.McpHttpRequestCustomizer;
 import io.modelcontextprotocol.client.McpClient;
@@ -23,6 +24,7 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -108,6 +110,7 @@ class PublisherFlowTest {
     @Autowired DemoInventory demo;
     @Autowired ExternalIdentities identities;
     @Autowired JdbcTemplate jdbc;
+    @Autowired DatabaseDialect database;
 
     String author;
     String reviewer;
@@ -369,7 +372,7 @@ class PublisherFlowTest {
         jdbc.update("""
                 INSERT INTO emp_audit(tenant, subject, service, request_id, release_id, action, target, result, created_at)
                 VALUES(?, 'author', ?, ?, ?, 'MCP_CALL', ?, ?, ?)
-                """, tenant, service, requestId, releaseId, target, result, createdAt);
+                """, tenant, service, requestId, releaseId, target, result, database.timestamp(createdAt.toInstant(ZoneOffset.UTC)));
     }
 
     @Test
@@ -419,13 +422,15 @@ class PublisherFlowTest {
 
     private String fixtureRevocation(String tenant, String connection, String subject, String state) {
         String grant = UUID.randomUUID().toString();
+        Instant now = Instant.now();
         jdbc.update("""
                 INSERT INTO emp_employee_oauth_revocation
                 (grant_id,tenant,connection_key,subject,account,requested_by,request_id,provider_hash,refresh_token,state,
                 next_attempt_at,deadline_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                 """, grant, tenant, connection, subject, "ERP-EMPLOYEE", "reviewer", UUID.randomUUID().toString(),
-                "f".repeat(64), state.equals("PENDING") ? "fixture-secret".getBytes(java.nio.charset.StandardCharsets.UTF_8) : null, state);
+                "f".repeat(64), state.equals("PENDING") ? "fixture-secret".getBytes(java.nio.charset.StandardCharsets.UTF_8) : null,
+                state, database.timestamp(now.plus(Duration.ofHours(1))), database.timestamp(now.plus(Duration.ofDays(1))));
         return grant;
     }
 
@@ -1593,7 +1598,8 @@ class PublisherFlowTest {
         JsonNode older = pendingWrite("acme", reviewer, other, acme);
         JsonNode newer = pendingWrite("acme", reviewer, service, acme);
         String expiredId = pendingWrite("acme", reviewer, service, acme).path("id").textValue();
-        jdbc.update("UPDATE emp_write_request SET expires_at=UTC_TIMESTAMP(6) WHERE tenant='acme' AND id=?", expiredId);
+        jdbc.update("UPDATE emp_write_request SET expires_at=? WHERE tenant='acme' AND id=?",
+                database.timestamp(Instant.now().minusSeconds(1)), expiredId);
         JsonNode foreign = pendingWrite("nova", novaReviewer, service, nova);
         String review = "/write-queue?queue=REVIEW";
         String filtered = review + "&service=" + service;
@@ -1629,13 +1635,13 @@ class PublisherFlowTest {
         String stalledId = pendingWrite("acme", reviewer, service, acme).path("id").textValue();
         String runningId = pendingWrite("acme", reviewer, service, acme).path("id").textValue();
         jdbc.update("""
-                UPDATE emp_write_request SET state='EXECUTING', started_at=UTC_TIMESTAMP(6) - INTERVAL 31 SECOND
+                UPDATE emp_write_request SET state='EXECUTING', started_at=?
                 WHERE tenant='acme' AND id=?
-                """, stalledId);
+                """, database.timestamp(Instant.now().minusSeconds(31)), stalledId);
         jdbc.update("""
-                UPDATE emp_write_request SET state='EXECUTING', started_at=UTC_TIMESTAMP(6)
+                UPDATE emp_write_request SET state='EXECUTING', started_at=?
                 WHERE tenant='acme' AND id=?
-                """, runningId);
+                """, database.timestamp(Instant.now()), runningId);
         String reconcile = "/write-queue?queue=RECONCILE&service=" + service;
         JsonNode uncertain = data(reviewer, "GET", reconcile + "&limit=1", null, 200);
         assertThat(uncertain.path("items")).hasSize(1);

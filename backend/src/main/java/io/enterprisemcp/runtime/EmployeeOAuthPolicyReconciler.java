@@ -2,10 +2,9 @@ package io.enterprisemcp.runtime;
 
 import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.security.OAuthAuthorities;
+import io.enterprisemcp.store.DatabaseDialect;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.Objects;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -17,15 +16,18 @@ class EmployeeOAuthPolicyReconciler {
     private final Clock clock;
     private final OAuthAuthorities authorities;
     private final EmployeeAccounts accounts;
+    private final DatabaseDialect database;
 
     private record Check(String tenant, String connection, String subject, String grant, String issuer,
                          String client, String generation, Instant expiresAt) {}
 
-    EmployeeOAuthPolicyReconciler(JdbcTemplate jdbc, Clock clock, OAuthAuthorities authorities, EmployeeAccounts accounts) {
+    EmployeeOAuthPolicyReconciler(JdbcTemplate jdbc, Clock clock, OAuthAuthorities authorities,
+                                  EmployeeAccounts accounts, DatabaseDialect database) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.authorities = authorities;
         this.accounts = accounts;
+        this.database = database;
     }
 
     @Scheduled(fixedDelayString = "${EMP_EMPLOYEE_OAUTH_POLICY_POLL_MS:5000}")
@@ -38,8 +40,7 @@ class EmployeeOAuthPolicyReconciler {
                 ORDER BY oauth_policy_check_at,tenant,connection_key,subject LIMIT 16
                 """, (row, number) -> new Check(row.getString("tenant"), row.getString("connection_key"),
                 row.getString("subject"), row.getString("id"), row.getString("issuer"), row.getString("client_id"),
-                row.getString("workload_generation"), row.getObject("expires_at", LocalDateTime.class).toInstant(ZoneOffset.UTC)),
-                LocalDateTime.ofInstant(now, ZoneOffset.UTC));
+                row.getString("workload_generation"), database.instant(row, "expires_at")), database.timestamp(now));
         for (var check : due) {
             reconcile(check);
         }
@@ -51,8 +52,8 @@ class EmployeeOAuthPolicyReconciler {
                 UPDATE emp_employee_execution_account SET oauth_policy_check_at=?
                 WHERE tenant=? AND connection_key=? AND subject=? AND id=?
                 AND (oauth_policy_check_at IS NULL OR oauth_policy_check_at<=?) AND oauth_provider_hash IS NOT NULL
-                """, LocalDateTime.ofInstant(now.plusSeconds(60), ZoneOffset.UTC), check.tenant(), check.connection(),
-                check.subject(), check.grant(), LocalDateTime.ofInstant(now, ZoneOffset.UTC));
+                """, database.timestamp(now.plusSeconds(60)), check.tenant(), check.connection(),
+                check.subject(), check.grant(), database.timestamp(now));
         if (claimed == 0) {
             return;
         }

@@ -1,4 +1,6 @@
 .local/
+/enterprise-mcp.db*
+/backend/enterprise-mcp.db*
 target/
 node_modules/
 dist/

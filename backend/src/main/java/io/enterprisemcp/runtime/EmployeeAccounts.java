@@ -13,14 +13,13 @@ import io.enterprisemcp.domain.Problem;
 import io.enterprisemcp.security.ExternalIdentities;
 import io.enterprisemcp.security.Credentials;
 import io.enterprisemcp.security.OAuthAuthorities;
+import io.enterprisemcp.store.DatabaseDialect;
 import io.enterprisemcp.store.PublisherStore;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
@@ -49,6 +48,7 @@ public class EmployeeAccounts {
     private final EmployeeOAuth oauth;
     private final WritePayloads encrypted;
     private final EmployeeOAuthRevocations revocations;
+    private final DatabaseDialect database;
 
     public record Grant(String id, String issuer, String clientId, String account, Set<String> assets, Instant expiresAt) {}
     public record Change(String expectedId, String issuer, String clientId, String account, String credentialRef,
@@ -78,7 +78,7 @@ public class EmployeeAccounts {
     EmployeeAccounts(OperationCatalog catalog, BusinessConnections connections, ExternalIdentities identities,
                      OAuthAuthorities authorities, PublisherStore store, JdbcTemplate jdbc, Environment environment,
                      JsonSupport json, Clock clock, EmployeeOAuth oauth, WritePayloads encrypted,
-                     EmployeeOAuthRevocations revocations) {
+                     EmployeeOAuthRevocations revocations, DatabaseDialect database) {
         this.catalog = catalog;
         this.connections = connections;
         this.identities = identities;
@@ -91,6 +91,7 @@ public class EmployeeAccounts {
         this.oauth = oauth;
         this.encrypted = encrypted;
         this.revocations = revocations;
+        this.database = database;
     }
 
     public Grant get(String tenant, String connection, String subject) {
@@ -135,7 +136,7 @@ public class EmployeeAccounts {
         var assets = new TreeSet<>(form.assets());
         try {
             Object[] values = {id, form.issuer(), form.clientId(), form.account(), ref, registered.binding(), policy.generation(),
-                    json.write(assets), LocalDateTime.ofInstant(expires, ZoneOffset.UTC), tenant, connection, subject};
+                    json.write(assets), database.timestamp(expires), tenant, connection, subject};
             if (current == null) {
                 jdbc.update("""
                         INSERT INTO emp_employee_execution_account
@@ -304,7 +305,7 @@ public class EmployeeAccounts {
                 UPDATE emp_employee_execution_account SET oauth_state_hash=?,oauth_challenge=?,oauth_state_expires_at=?
                 WHERE tenant=? AND connection_key=? AND subject=?
                 """, json.hash(state), encrypted.seal(tenant, connection, row.grant().id(), CHALLENGE, challenge),
-                timestamp(clock.instant().plusSeconds(300)), tenant, connection, request.actor().subject());
+                database.timestamp(clock.instant().plusSeconds(300)), tenant, connection, request.actor().subject());
         return new Consent("AWAITING_ERP", row.grant().account(), null, oauth.authorization(provider, state, verifier), null, null);
     }
 
@@ -416,8 +417,8 @@ public class EmployeeAccounts {
                 oauth_state_hash=NULL,oauth_challenge=NULL,oauth_state_expires_at=NULL,
                 oauth_policy_check_at=COALESCE(oauth_policy_check_at,?)
                 WHERE tenant=? AND connection_key=? AND subject=?
-                """, id, sealed, provider.binding, timestamp(accessExpires), timestamp(accessExpires.minusSeconds(renewEarly)),
-                timestamp(refreshLimit), timestamp(requestedAt), tenant, connection, request.actor().subject());
+                """, id, sealed, provider.binding, database.timestamp(accessExpires), database.timestamp(accessExpires.minusSeconds(renewEarly)),
+                database.timestamp(refreshLimit), database.timestamp(requestedAt), tenant, connection, request.actor().subject());
         store.audit(request, null, null, initial ? "EMPLOYEE_OAUTH_CONSENT" : "EMPLOYEE_OAUTH_RENEW",
                 connection + "/" + request.actor().subject(), "OK", 0);
         return accessExpires;
@@ -461,25 +462,19 @@ public class EmployeeAccounts {
                 oauth_tokens,oauth_provider_hash,oauth_ended,oauth_access_expires_at,oauth_renew_after,oauth_refresh_expires_at,
                 oauth_state_hash,oauth_challenge,oauth_state_expires_at
                 FROM emp_employee_execution_account WHERE tenant=? AND connection_key=? AND subject=?
-                """ + (lock ? " FOR UPDATE" : ""), this::map, tenant, connection, subject).stream().findFirst().orElse(null);
+                """ + (lock ? database.forUpdate() : ""), this::map, tenant, connection, subject).stream().findFirst().orElse(null);
     }
 
     private Stored map(ResultSet row, int number) throws SQLException {
         return new Stored(new Grant(row.getString("id"), row.getString("issuer"), row.getString("client_id"),
                 row.getString("account"), json.stored(row.getString("assets"), ASSETS),
-                row.getObject("expires_at", LocalDateTime.class).toInstant(ZoneOffset.UTC)),
+                database.instant(row, "expires_at")),
                 row.getString("credential_ref"), row.getString("connection_binding"), row.getString("workload_generation"),
                 new OAuthConsent(row.getBytes("oauth_tokens"), row.getString("oauth_provider_hash"), row.getString("oauth_ended"),
-                        instant(row, "oauth_access_expires_at"), instant(row, "oauth_renew_after"), instant(row, "oauth_refresh_expires_at"),
-                        row.getString("oauth_state_hash"), row.getBytes("oauth_challenge"), instant(row, "oauth_state_expires_at")));
+                        database.instant(row, "oauth_access_expires_at"), database.instant(row, "oauth_renew_after"),
+                        database.instant(row, "oauth_refresh_expires_at"), row.getString("oauth_state_hash"),
+                        row.getBytes("oauth_challenge"), database.instant(row, "oauth_state_expires_at")));
     }
-
-    private static Instant instant(ResultSet row, String column) throws SQLException {
-        LocalDateTime time = row.getObject(column, LocalDateTime.class);
-        return time == null ? null : time.toInstant(ZoneOffset.UTC);
-    }
-
-    private static LocalDateTime timestamp(Instant value) { return LocalDateTime.ofInstant(value, ZoneOffset.UTC); }
 
     private static void requireVersion(Stored current, String expectedId) {
         if (!Objects.equals(current == null ? null : current.grant().id(), expectedId)) {

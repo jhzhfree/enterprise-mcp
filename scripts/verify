@@ -4,49 +4,64 @@ cd "$(dirname "$0")/.."
 emp_config_dir="$(mktemp -d)"
 export COMPOSE_PROJECT_NAME="enterprise-mcp-test-$$"
 emp_pid=
+emp_local_mysql=false
 cleanup() {
     if [[ -n "$emp_pid" ]]; then
         kill "$emp_pid" 2>/dev/null || true
         wait "$emp_pid" 2>/dev/null || true
     fi
-    docker compose down --volumes --remove-orphans >/dev/null
+    if [[ "$emp_local_mysql" == true ]]; then
+        docker compose down --volumes --remove-orphans >/dev/null
+    fi
     rm -rf -- "$emp_config_dir"
 }
 trap cleanup EXIT
 free_port() {
     python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
 }
-export EMP_DB_PORT="$(free_port)"
+unset EMP_DB_URL EMP_DB_USER EMP_DB_PASSWORD
+if [[ "${EMP_DATABASE:-sqlite}" == mysql ]]; then
+    export EMP_DB_PORT="$(free_port)"
+fi
 source scripts/local-env.sh
-docker compose up -d --wait database
+if [[ "$emp_local_mysql" == true ]]; then
+    docker compose up -d --wait database
+fi
 npm --prefix frontend ci
 npm --prefix frontend run build
 mvn -B -ntp -f backend/pom.xml clean verify
 python3 -B -m unittest discover -s integrations/python
 export EMP_PORT="$(free_port)"
 export EMP_E2E_URL="http://127.0.0.1:$EMP_PORT"
-EMP_MODERN_ENABLED=true EMP_ENABLE_WRITES=true \
-    EMP_WRITE_DATA_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+export EMP_MODERN_ENABLED=true EMP_ENABLE_WRITES=true
+export EMP_WRITE_DATA_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+start_publisher() {
     java -jar backend/target/enterprise-mcp.jar >"$emp_config_dir/app.log" 2>&1 &
-emp_pid=$!
-for ((attempt=0; attempt<40; attempt++)); do
-    if curl -fsS --noproxy 127.0.0.1 "$EMP_E2E_URL/readyz" >/dev/null 2>&1; then
-        break
-    fi
-    if ! kill -0 "$emp_pid" 2>/dev/null; then
-        cat "$emp_config_dir/app.log"
-        exit 1
-    fi
-    sleep 1
-done
-if ! curl -fsS --noproxy 127.0.0.1 "$EMP_E2E_URL/readyz" >/dev/null; then
+    emp_pid=$!
+    for ((attempt=0; attempt<40; attempt++)); do
+        if curl -fsS --noproxy 127.0.0.1 "$EMP_E2E_URL/readyz" >/dev/null 2>&1; then
+            return 0
+        fi
+        if ! kill -0 "$emp_pid" 2>/dev/null; then
+            break
+        fi
+        sleep 1
+    done
     tail -35 "$emp_config_dir/app.log"
-    exit 1
-fi
+    return 1
+}
+start_publisher
 python3 scripts/release-smoke.py seed "$EMP_E2E_URL" "$emp_config_dir" --demo
 EMP_CLIENT_TEST_STATE="$emp_config_dir/release-smoke.json" node --test integrations/node/client.test.mjs
 PYTHONPATH="$PWD/integrations/python/client" EMP_CLIENT_TEST_STATE="$emp_config_dir/release-smoke.json" \
     python3 -B -m unittest discover -v -s integrations/python/client/tests
 if [[ "${EMP_UI_TEST:-0}" == 1 ]]; then
     npm --prefix frontend run test:e2e
+fi
+if [[ "$EMP_DB_URL" == jdbc:sqlite:* ]]; then
+    kill "$emp_pid"
+    wait "$emp_pid" || true
+    emp_pid=
+    start_publisher
+    python3 scripts/release-smoke.py check "$EMP_E2E_URL" "$emp_config_dir" --demo
 fi

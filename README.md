@@ -1,6 +1,6 @@
 # Enterprise MCP Publisher
 
-企业 MCP 服务发布管理平台。开发者将预登记业务操作、静态资料和提示词配置成 MCP 服务，审核人批准冻结的候选版本，Agent 凭独立凭证和明确的数据范围访问活动版本。控制面、运行面和审计使用同一 MySQL 主库。
+企业 MCP 服务发布管理平台。开发者将预登记业务操作、静态资料和提示词配置成 MCP 服务，审核人批准冻结的候选版本，Agent 凭独立凭证和明确的数据范围访问活动版本。控制面、运行面和审计共用一个数据库，默认使用持久化 SQLite，支持 MySQL 8.4。
 
 **V1.3.0** 提供可下载的接入配置、Node.js / TypeScript 客户端、授权预检、发布影响分析和跨服务审批工作台。Agent 可通过 Legacy 2025-11-25 或 Modern 2026-07-28 接入，使用部署启用的 API Key 或 OAuth / DPoP。[正式版本](https://github.com/jhzhfree/enterprise-mcp/releases/tag/v1.3.0) · [生产部署](docs/production.md)
 
@@ -8,15 +8,15 @@
 
 ## 从零启动
 
-需要 **JDK 21、Maven 3.9、Node.js 22.12+、Python 3.10+、Docker Compose v2**。
+需要 **JDK 21、Maven 3.9、Node.js 22.12+、Python 3.10+**。由开发脚本启动本地 MySQL 时，还需要 Docker Compose v2。
 
 ```bash
 ./scripts/dev
 ```
 
-脚本启动 MySQL 8.4，按锁文件安装 Vue 依赖，构建前端和可执行 JAR，执行 Flyway 迁移并以前台进程启动应用。默认监听本机端口 `3000`，数据库监听本机 `33306`。可用 `EMP_PORT` 和 `EMP_DB_PORT` 更换端口。数据库端口发布为 loopback，演示 JDBC 参数仅用于本地容器。
+脚本按锁文件安装 Vue 依赖，构建前端和可执行 JAR，执行 Flyway 迁移并以前台进程启动应用。应用默认监听本机端口 `3000`，数据保存在 `.local/enterprise-mcp.db`，可用 `EMP_PORT` 更改应用端口。
 
-访问本机控制台 `http://127.0.0.1:3000/`。开发脚本将随机生成的本地管理凭证写入 `.local/operators.json`，文件权限为 `0600`。选用 `acme` 租户里的 `author`、`reviewer` 或 `auditor` 对应的 `secret` 字段登录。使用不同身份测试职责分离；控制台会话仅保存在浏览器内存中。重新运行脚本复用本地配置和 MySQL 数据卷。
+访问本机控制台 `http://127.0.0.1:3000/`。开发脚本将随机生成的本地管理凭证写入 `.local/operators.json`，文件权限为 `0600`。选用 `acme` 租户里的 `author`、`reviewer` 或 `auditor` 对应的 `secret` 字段登录。使用不同身份测试职责分离，控制台会话仅保存在浏览器内存中。重新运行脚本复用数据库文件和本地配置。运行 `EMP_DATABASE=mysql ./scripts/dev` 可继续使用本地 MySQL 数据卷，默认数据库端口为 `33306`，可用 `EMP_DB_PORT` 更改。[数据库配置](docs/deployment.md#本地验证)
 
 ```bash
 curl --fail --silent http://127.0.0.1:3000/readyz
@@ -66,7 +66,7 @@ unset EMP_AGENT_KEY
 ./scripts/verify
 ```
 
-该命令使用独立的临时 MySQL 容器与随机凭证，执行前端类型检查、生产构建、Flyway 迁移和后端集成测试。Java SDK、Node.js 和 Python 客户端、CLI 和 stdio 中继连接运行中的测试服务，适配器测试校验签名与业务授权。临时数据库在测试完成后删除。
+该命令使用临时 SQLite 文件与随机凭证，执行前端类型检查、生产构建、Flyway 迁移和后端集成测试，并验证服务重启后仍能读到发布版本、授权和审计。Java SDK、Node.js 和 Python 客户端、CLI 和 stdio 中继连接运行中的测试服务，适配器测试校验签名与业务授权。使用 `EMP_DATABASE=mysql ./scripts/verify` 可通过隔离的 MySQL 8.4 容器运行同一套集成测试。临时数据库在测试完成后删除。
 
 运行浏览器端到端验证时，先安装 Playwright Chromium，或使用本机已安装的 Chromium。测试会启动打包后的 JAR，完成真实控制台审批、Agent 调用、审计和凭证撤销。
 

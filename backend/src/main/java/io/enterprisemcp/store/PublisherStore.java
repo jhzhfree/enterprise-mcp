@@ -8,8 +8,6 @@ import io.enterprisemcp.domain.Problem;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -36,10 +34,12 @@ public class PublisherStore {
 
     private final JdbcTemplate jdbc;
     private final JsonSupport json;
+    private final DatabaseDialect database;
 
-    public PublisherStore(JdbcTemplate jdbc, JsonSupport json) {
+    public PublisherStore(JdbcTemplate jdbc, JsonSupport json, DatabaseDialect database) {
         this.jdbc = jdbc;
         this.json = json;
+        this.database = database;
     }
 
     public record Credential(Actor actor, byte[] digest) {}
@@ -52,19 +52,20 @@ public class PublisherStore {
         return first(jdbc.query("""
                 SELECT k.tenant, k.subject, k.digest, s.name, s.role
                 FROM emp_key k JOIN emp_subject s ON (k.tenant, k.subject) = (s.tenant, s.slug)
-                WHERE k.id=? AND s.enabled AND k.revoked_at IS NULL AND k.expires_at > UTC_TIMESTAMP(6)
-                """, (rs, row) -> new Credential(new Actor(rs.getString("tenant"), rs.getString("subject"),
+                WHERE k.id=? AND s.enabled AND k.revoked_at IS NULL AND k.expires_at > %s
+                """.formatted(database.now()), (rs, row) -> new Credential(new Actor(rs.getString("tenant"), rs.getString("subject"),
                 rs.getString("name"), Role.valueOf(rs.getString("role"))), rs.getBytes("digest")), id));
     }
 
     public void bootstrapTenant(String slug, String name) {
-        jdbc.update("INSERT INTO emp_tenant(slug,name) VALUES(?,?) ON DUPLICATE KEY UPDATE slug=slug", slug, name);
+        jdbc.update("INSERT INTO emp_tenant(slug,name) VALUES(?,?)" + database.ignoreDuplicate("slug", "slug"),
+                slug, name);
     }
 
     public void bootstrapSubject(String tenant, Subject subject) {
         jdbc.update("""
-                INSERT INTO emp_subject(tenant,slug,name,role) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE slug=slug
-                """, tenant, subject.slug(), subject.name(), subject.role().name());
+                INSERT INTO emp_subject(tenant,slug,name,role) VALUES(?,?,?,?)
+                """ + database.ignoreDuplicate("tenant,slug", "slug"), tenant, subject.slug(), subject.name(), subject.role().name());
         if (subject(tenant, subject.slug()).role() != subject.role()) {
             throw new IllegalStateException("Bootstrap subject role differs from the stored role");
         }
@@ -73,8 +74,7 @@ public class PublisherStore {
     public void bootstrapKey(String id, String tenant, String subject, byte[] digest, Instant expiry) {
         jdbc.update("""
                 INSERT INTO emp_key(id,tenant,subject,digest,expires_at) VALUES(?,?,?,?,?)
-                ON DUPLICATE KEY UPDATE id=id
-                """, id, tenant, subject, digest, utc(expiry));
+                """ + database.ignoreDuplicate("id", "id"), id, tenant, subject, digest, database.timestamp(expiry));
         boolean matches = Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM emp_key WHERE id=? AND tenant=? AND subject=? AND digest=?)
                 """, Boolean.class, id, tenant, subject, digest));
@@ -99,8 +99,8 @@ public class PublisherStore {
 
     public boolean activeAgent(String tenant, String slug) {
         var rows = jdbc.query("""
-                SELECT enabled FROM emp_subject WHERE tenant=? AND slug=? AND role='AGENT' FOR SHARE
-                """, (rs, row) -> rs.getBoolean(1), tenant, slug);
+                SELECT enabled FROM emp_subject WHERE tenant=? AND slug=? AND role='AGENT'
+                """ + database.forShare(), (rs, row) -> rs.getBoolean(1), tenant, slug);
         return !rows.isEmpty() && rows.getFirst();
     }
 
@@ -110,7 +110,7 @@ public class PublisherStore {
 
     public void insertKey(String id, String tenant, String subject, byte[] digest, Instant expiry) {
         jdbc.update("INSERT INTO emp_key(id,tenant,subject,digest,expires_at) VALUES(?,?,?,?,?)",
-                id, tenant, subject, digest, utc(expiry));
+                id, tenant, subject, digest, database.timestamp(expiry));
     }
 
     public List<KeyInfo> keys(String tenant, String subject, String after, int limit) {
@@ -118,30 +118,35 @@ public class PublisherStore {
                 SELECT id,subject,expires_at,revoked_at FROM emp_key
                 WHERE tenant=? AND subject=? AND id>? ORDER BY id LIMIT ?
                 """, (rs, row) -> new KeyInfo(rs.getString("id"), rs.getString("subject"),
-                time(rs, "expires_at"), time(rs, "revoked_at")), tenant, subject, after, limit);
+                database.instant(rs, "expires_at"), database.instant(rs, "revoked_at")), tenant, subject, after, limit);
     }
 
     public boolean revokeAgentKey(String tenant, String id) {
         return jdbc.update("""
-                UPDATE emp_key k JOIN emp_subject s ON (k.tenant,k.subject)=(s.tenant,s.slug)
-                SET k.revoked_at=COALESCE(k.revoked_at,UTC_TIMESTAMP(6))
-                WHERE k.tenant=? AND k.id=? AND s.role='AGENT'
-                """, tenant, id) == 1;
+                UPDATE emp_key SET revoked_at=COALESCE(revoked_at,%s)
+                WHERE tenant=? AND id=? AND EXISTS (
+                    SELECT 1 FROM emp_subject s WHERE s.tenant=emp_key.tenant AND s.slug=emp_key.subject AND s.role='AGENT')
+                """.formatted(database.now()), tenant, id) == 1;
     }
 
     public List<ServiceSummary> services(String tenant, String after, int limit) {
-        return jdbc.query("""
-                SELECT s.slug, s.active_release, r.version, s.suspended, s.updated_at,
-                       JSON_UNQUOTE(JSON_EXTRACT(s.draft,'$.name')) name,
-                       JSON_UNQUOTE(JSON_EXTRACT(s.draft,'$.description')) description,
-                       JSON_LENGTH(JSON_EXTRACT(s.draft,'$.capabilities')) capability_count
+        String draftFields = database.sqlite() ? """
+                json_extract(s.draft,'$.name') name,
+                json_extract(s.draft,'$.description') description,
+                json_array_length(s.draft,'$.capabilities') capability_count
+                """ : """
+                JSON_UNQUOTE(JSON_EXTRACT(s.draft,'$.name')) name,
+                JSON_UNQUOTE(JSON_EXTRACT(s.draft,'$.description')) description,
+                JSON_LENGTH(JSON_EXTRACT(s.draft,'$.capabilities')) capability_count
+                """;
+        return jdbc.query("SELECT s.slug, s.active_release, r.version, s.suspended, s.updated_at, " + draftFields + """
                 FROM emp_service s LEFT JOIN emp_release r
                   ON (s.tenant,s.slug,s.active_release)=(r.tenant,r.service,r.id)
                 WHERE s.tenant=? AND s.slug>? ORDER BY s.slug LIMIT ?
                 """, (rs, row) -> new ServiceSummary(rs.getString("slug"), rs.getString("name"),
                 rs.getString("description"), rs.getBoolean("suspended") ? "SUSPENDED"
                         : rs.getString("active_release") == null ? "DRAFT" : "ACTIVE",
-                rs.getString("version"), rs.getInt("capability_count"), time(rs, "updated_at")),
+                rs.getString("version"), rs.getInt("capability_count"), database.instant(rs, "updated_at")),
                 tenant, after, limit);
     }
 
@@ -167,7 +172,7 @@ public class PublisherStore {
         return require(jdbc.query("""
                 SELECT active_release,activation_epoch,policy_epoch,suspended
                 FROM emp_service WHERE tenant=? AND slug=?
-                """ + (lock ? " FOR UPDATE" : ""), (rs, row) -> new ServicePointer(rs.getString("active_release"), rs.getLong("activation_epoch"),
+                """ + (lock ? database.forUpdate() : ""), (rs, row) -> new ServicePointer(rs.getString("active_release"), rs.getLong("activation_epoch"),
                 rs.getLong("policy_epoch"), rs.getBoolean("suspended")), tenant, slug));
     }
 
@@ -176,7 +181,7 @@ public class PublisherStore {
     }
 
     public Service lockService(String tenant, String slug) {
-        require(jdbc.query("SELECT slug FROM emp_service WHERE tenant=? AND slug=? FOR UPDATE",
+        require(jdbc.query("SELECT slug FROM emp_service WHERE tenant=? AND slug=?" + database.forUpdate(),
                 (rs, row) -> rs.getString(1), tenant, slug));
         return service(tenant, slug);
     }
@@ -187,16 +192,16 @@ public class PublisherStore {
 
     public void updateDraft(String tenant, String slug, Draft draft) {
         jdbc.update("""
-                UPDATE emp_service SET draft=?, draft_version=draft_version+1, updated_at=UTC_TIMESTAMP(6)
+                UPDATE emp_service SET draft=?, draft_version=draft_version+1, updated_at=%s
                 WHERE tenant=? AND slug=?
-                """, json.write(draft), tenant, slug);
+                """.formatted(database.now()), json.write(draft), tenant, slug);
     }
 
     public void setSuspended(String tenant, String slug, boolean suspended) {
         jdbc.update("""
-                UPDATE emp_service SET suspended=?, policy_epoch=policy_epoch+1,updated_at=UTC_TIMESTAMP(6)
+                UPDATE emp_service SET suspended=?, policy_epoch=policy_epoch+1,updated_at=%s
                 WHERE tenant=? AND slug=?
-                """, suspended, tenant, slug);
+                """.formatted(database.now()), suspended, tenant, slug);
     }
 
     public void insertReport(String tenant, String slug, TestReport report) {
@@ -220,8 +225,10 @@ public class PublisherStore {
     }
 
     private TestReport mapReport(ResultSet rs, int row) throws SQLException {
-        return new TestReport(rs.getString("id"), rs.getObject("draft_version", Long.class), rs.getString("manifest_hash"),
-                json.stored(rs.getString("cases"), new TypeReference<>() {}), rs.getBoolean("passed"), time(rs, "created_at"),
+        long draftVersion = rs.getLong("draft_version");
+        Long sourceDraft = rs.wasNull() ? null : draftVersion;
+        return new TestReport(rs.getString("id"), sourceDraft, rs.getString("manifest_hash"),
+                json.stored(rs.getString("cases"), new TypeReference<>() {}), rs.getBoolean("passed"), database.instant(rs, "created_at"),
                 rs.getString("source_release_id"), rs.getString("source_version"));
     }
 
@@ -260,9 +267,9 @@ public class PublisherStore {
     public void activate(String tenant, Service service, String releaseId, String subject, String action, String reason) {
         long epoch = service.activationEpoch() + 1;
         jdbc.update("""
-                UPDATE emp_service SET active_release=?,activation_epoch=?,updated_at=UTC_TIMESTAMP(6)
+                UPDATE emp_service SET active_release=?,activation_epoch=?,updated_at=%s
                 WHERE tenant=? AND slug=?
-                """, releaseId, epoch, tenant, service.slug());
+                """.formatted(database.now()), releaseId, epoch, tenant, service.slug());
         jdbc.update("""
                 INSERT INTO emp_activation(tenant,service,epoch,release_id,previous_id,actor,action,reason)
                 VALUES(?,?,?,?,?,?,?,?)
@@ -276,7 +283,17 @@ public class PublisherStore {
     }
 
     public Map<CapabilityRef, Long> grantedAgentCounts(String tenant, String service) {
-        return jdbc.query("""
+        String sql = database.sqlite() ? """
+                SELECT json_extract(entry.value, '$.kind') AS kind, json_extract(entry.value, '$.key') AS exact_key,
+                       COUNT(DISTINCT g.subject) AS agents
+                FROM emp_grant g
+                JOIN emp_subject s ON s.tenant=g.tenant AND s.slug=g.subject
+                CROSS JOIN json_each(g.policy, '$.capabilities') AS entry
+                WHERE g.tenant=? AND g.service=? AND s.role='AGENT' AND s.enabled
+                  AND json_type(g.policy, '$.connect') = 'true'
+                  AND (json_extract(entry.value, '$.discover') OR json_extract(entry.value, '$.use'))
+                GROUP BY kind, exact_key COLLATE BINARY
+                """ : """
                 SELECT entry.kind, CAST(entry.capability_key AS BINARY) AS exact_key, COUNT(DISTINCT g.subject) AS agents
                 FROM emp_grant g
                 JOIN emp_subject s ON s.tenant=g.tenant AND s.slug=g.subject
@@ -289,7 +306,8 @@ public class PublisherStore {
                 WHERE g.tenant=? AND g.service=? AND s.role='AGENT' AND s.enabled
                   AND JSON_EXTRACT(g.policy, '$.connect') = CAST('true' AS JSON) AND (entry.discover OR entry.usable)
                 GROUP BY entry.kind, exact_key
-                """, (rs, row) -> Map.entry(new CapabilityRef(Kind.valueOf(rs.getString("kind")), rs.getString("exact_key")),
+                """;
+        return jdbc.query(sql, (rs, row) -> Map.entry(new CapabilityRef(Kind.valueOf(rs.getString("kind")), rs.getString("exact_key")),
                 rs.getLong("agents")), tenant, service).stream()
                 .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
     }
@@ -298,10 +316,11 @@ public class PublisherStore {
         if (access.equals(Access.NONE)) {
             jdbc.update("DELETE FROM emp_grant WHERE tenant=? AND service=? AND subject=?", tenant, service, subject);
         } else {
-            jdbc.update("""
-                    INSERT INTO emp_grant(tenant,service,subject,policy) VALUES(?,?,?,?)
-                    ON DUPLICATE KEY UPDATE policy=?
-                    """, tenant, service, subject, json.write(access), json.write(access));
+            String update = database.sqlite() ? " ON CONFLICT (tenant,service,subject) DO UPDATE SET policy=?"
+                    : " ON DUPLICATE KEY UPDATE policy=?";
+            String policy = json.write(access);
+            jdbc.update("INSERT INTO emp_grant(tenant,service,subject,policy) VALUES(?,?,?,?)" + update,
+                    tenant, service, subject, policy, policy);
         }
         jdbc.update("UPDATE emp_service SET policy_epoch=policy_epoch+1 WHERE tenant=? AND slug=?", tenant, service);
     }
@@ -340,7 +359,7 @@ public class PublisherStore {
         return jdbc.query(sql.toString(), (rs, row) -> new AuditEvent(rs.getString("id"), rs.getString("subject"),
                 rs.getString("request_id"), rs.getString("service"), rs.getString("release_id"),
                 rs.getString("action"), rs.getString("target"), rs.getString("result"),
-                rs.getLong("duration_ms"), time(rs, "created_at")), arguments.toArray());
+                rs.getLong("duration_ms"), database.instant(rs, "created_at")), arguments.toArray());
     }
 
     public List<WriteAuditEntry> writeAuditEntries(String tenant, String service, String release, String writeId) {
@@ -350,7 +369,7 @@ public class PublisherStore {
                   AND action IN ('WRITE_REQUEST','WRITE_REVIEW','WRITE_EXECUTE','WRITE_RECONCILE','WRITE_WITHDRAW','WRITE_RECONCILE_REQUEST')
                 ORDER BY id LIMIT 16
                 """, (rs, row) -> new WriteAuditEntry(rs.getString("action"), rs.getString("result"),
-                time(rs, "created_at")), tenant, service, writeId, release);
+                database.instant(rs, "created_at")), tenant, service, writeId, release);
     }
 
     private static void auditCondition(StringBuilder sql, List<Object> arguments, String condition, Object value) {
@@ -361,35 +380,26 @@ public class PublisherStore {
     }
 
     // Both bounds round upward for comparison with the stored microsecond timestamps.
-    private static LocalDateTime auditBound(Instant value) {
-        return value == null ? null : utc(value.plusNanos((1_000 - value.getNano() % 1_000) % 1_000));
+    private Object auditBound(Instant value) {
+        return value == null ? null : database.timestamp(value.plusNanos((1_000 - value.getNano() % 1_000) % 1_000));
     }
 
     private Service mapService(ResultSet rs, int row) throws SQLException {
         return new Service(rs.getString("slug"), json.stored(rs.getString("draft"), Draft.class),
                 rs.getLong("draft_version"), rs.getString("active_release"), rs.getString("active_version"),
                 rs.getLong("activation_epoch"), rs.getLong("policy_epoch"), rs.getBoolean("suspended"),
-                time(rs, "updated_at"));
+                database.instant(rs, "updated_at"));
     }
 
     private Release mapRelease(ResultSet rs, int row) throws SQLException {
         return new Release(rs.getString("id"), rs.getString("version"), rs.getString("manifest_hash"),
                 rs.getLong("base_epoch"), rs.getString("report_id"), rs.getString("author"),
                 rs.getString("summary"), ReviewState.valueOf(rs.getString("state")), rs.getString("reviewer"),
-                rs.getString("review_note"), time(rs, "created_at"), rs.getBoolean("activated_before"));
+                rs.getString("review_note"), database.instant(rs, "created_at"), rs.getBoolean("activated_before"));
     }
 
     private RowMapper<Subject> subjectRow() {
         return (rs, row) -> new Subject(rs.getString("slug"), rs.getString("name"), Role.valueOf(rs.getString("role")), rs.getBoolean("enabled"));
-    }
-
-    private static Instant time(ResultSet rs, String column) throws SQLException {
-        LocalDateTime value = rs.getObject(column, LocalDateTime.class);
-        return value == null ? null : value.toInstant(ZoneOffset.UTC);
-    }
-
-    private static LocalDateTime utc(Instant value) {
-        return LocalDateTime.ofInstant(value, ZoneOffset.UTC);
     }
 
     private static <T> T first(List<T> rows) {

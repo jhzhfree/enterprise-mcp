@@ -6,8 +6,10 @@ LABEL org.opencontainers.image.title="Enterprise MCP Publisher" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.revision="${APP_REVISION}"
 WORKDIR /opt/emp
+RUN install -d -o 10001 -g 10001 -m 0700 /var/lib/enterprise-mcp
 COPY --chown=10001:10001 backend/target/enterprise-mcp.jar ./enterprise-mcp.jar
 USER 10001:10001
-ENV SPRING_PROFILES_ACTIVE=production EMP_BIND=0.0.0.0
+ENV SPRING_PROFILES_ACTIVE=production EMP_BIND=0.0.0.0 \
+    EMP_DB_URL=jdbc:sqlite:/var/lib/enterprise-mcp/enterprise-mcp.db
 EXPOSE 8443 9091
 ENTRYPOINT ["java", "-jar", "/opt/emp/enterprise-mcp.jar"]
